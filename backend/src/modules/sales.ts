@@ -78,6 +78,9 @@ const createSaleSchema = z.object({
 });
 
 /** Una venta sin conexión que ya se registró: se contesta lo mismo que la primera vez. */
+/** Los medios que se pueden anotar en una venta cobrada sin conexión */
+const MEDIOS_SIN_CONEXION = new Set(["cash", "transfer", "wallet"]);
+
 async function ventaOfflineExistente(commerceId: number, offlineId: string) {
   const { rows: [v] } = await pool.query(
     `SELECT id, ticket_number, subtotal, total FROM sales
@@ -111,10 +114,16 @@ salesRouter.post("/", async (req, res, next) => {
 
     if (body.offline) {
       // Sin conexión no hubo forma de consultar a ClubPay ni a Mercado Pago,
-      // ni de mirar el crédito del cliente: lo único que la caja pudo cobrar
-      // con certeza es efectivo.
-      if (body.paymentMethod !== "cash" || body.clubpay || body.mercadopago) {
-        throw new HttpError(400, "Una venta sin conexión sólo puede ser en efectivo.", "offline_solo_efectivo");
+      // ni de mirar el crédito del cliente. Efectivo, transferencia y
+      // billetera sí: el cobro pasa por afuera del sistema y acá sólo se anota
+      // dónde quedó la plata, para el cierre de caja. Un pago con la app de
+      // Mercado Pago a la cuenta del comercio entra como billetera.
+      if (!MEDIOS_SIN_CONEXION.has(body.paymentMethod) || body.clubpay || body.mercadopago) {
+        throw new HttpError(
+          400,
+          "Una venta sin conexión sólo puede ser en efectivo, transferencia o billetera.",
+          "offline_solo_efectivo",
+        );
       }
       const previa = await ventaOfflineExistente(commerceId, body.offline.id);
       if (previa) {

@@ -141,6 +141,10 @@ export async function printQrCobro(datos: {
   </body></html>`);
 }
 
+const MEDIO_PROVISORIO: Record<string, string> = {
+  cash: "Efectivo", transfer: "Transferencia", wallet: "Billetera",
+};
+
 /**
  * El comprobante provisorio de una venta cobrada sin conexión.
  *
@@ -155,8 +159,10 @@ export async function printProvisorio(venta: {
   items: { name: string; quantity: number; unitPrice: number }[];
   total: number;
   paidAmount: number | null;
+  paymentMethod?: string;
 }): Promise<void> {
   const { width } = loadPrintSettings();
+  const medio = MEDIO_PROVISORIO[venta.paymentMethod ?? "cash"] ?? "Efectivo";
   const esTermica = width !== "auto";
   const contenido = width === "80mm" ? "72mm" : width === "58mm" ? "50mm" : "100%";
   let comercio = "";
@@ -196,7 +202,7 @@ export async function printProvisorio(venta: {
     ${filas}
     <div class="sep"></div>
     <div class="linea total"><span>TOTAL</span><span>${plata(venta.total)}</span></div>
-    <div class="linea"><span>Pago</span><span>Efectivo</span></div>
+    <div class="linea"><span>Pago</span><span>${medio}</span></div>
     ${venta.paidAmount != null ? `<div class="linea"><span>Paga con</span><span>${plata(venta.paidAmount)}</span></div>` : ""}
     ${vuelto != null && vuelto > 0 ? `<div class="linea"><span>Vuelto</span><span>${plata(vuelto)}</span></div>` : ""}
     <div class="sep"></div>

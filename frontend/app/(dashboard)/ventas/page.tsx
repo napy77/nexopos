@@ -7,7 +7,7 @@ import { useConexion } from "@/lib/conexion";
 import { guardarVentaEnCurso, leerVentaEnCurso } from "@/lib/venta-en-curso";
 import { loadPrintSettings, printTicket, openTicketPdf, printQrCobro, printProvisorio } from "@/lib/print";
 import { getDesktop } from "@/lib/desktop";
-import { encolarVenta, enviarCola } from "@/lib/ventas-offline";
+import { encolarVenta, enviarCola, MEDIOS_SIN_CONEXION, type MedioSinConexion } from "@/lib/ventas-offline";
 import { leerCodigoBalanza, buscarPorPlu, BALANZA_DEFAULT, type BalanzaConfig } from "@/lib/balanza";
 import { Foto } from "@/lib/foto";
 import { centavosAPesos, type ClubPayValidacion, type ClubPayOferta, type ClubPayElegido, type ClubPayCobro, type ClubPayCobroEstado } from "@/lib/clubpay";
@@ -43,6 +43,8 @@ const PAYMENT_METHODS = [
   { id: "account", label: "Cuenta corriente", icon: "📒" },
   { id: "mercadopago", label: "Mercado Pago", icon: "📲" },
 ] as const;
+const esMedioSinConexion = (m: string): m is MedioSinConexion =>
+  (MEDIOS_SIN_CONEXION as readonly string[]).includes(m);
 const METHOD_LABEL: Record<string, string> = {
   cash: "Efectivo", wallet: "Billetera", card: "Tarjeta",
   transfer: "Transfe", account: "Cta. cte.", mercadopago: "Mercado Pago",
@@ -308,7 +310,8 @@ export default function VentasPage() {
   // ── Vuelto (solo en efectivo) ──────────────────────────────────────────────
   const montoPagado = pagaCon === "" ? null : Number(pagaCon.replace(",", "."));
   const vuelto = montoPagado !== null && !isNaN(montoPagado) ? montoPagado - aCobrar : null;
-  const faltaPlata = vuelto !== null && vuelto < 0;
+  // "Paga con" es del efectivo: si después cambia de medio, no frena el cobro
+  const faltaPlata = paymentMethod === "cash" && vuelto !== null && vuelto < 0;
 
   /**
    * Importes con los que suele pagar el cliente: el monto justo y los billetes
@@ -671,11 +674,13 @@ export default function VentasPage() {
   // ── Pago ───────────────────────────────────────────────────────────────────
 
   /**
-   * Cobra en efectivo sin el servidor: la venta va a la cola de esta caja y
+   * Cobra sin el servidor: la venta va a la cola de esta caja y
    * se registra sola cuando vuelve la conexión (lib/ventas-offline.ts).
    *
-   * Sólo efectivo y sin beneficios: es lo único que la caja puede dar por
-   * cobrado sin preguntarle a nadie.
+   * Efectivo, transferencia o billetera, sin beneficios: los medios en que
+   * el cobro pasa por afuera del sistema y la venta sólo anota dónde quedó la
+   * plata. Un pago con la app de Mercado Pago a la cuenta del comercio se
+   * anota como billetera; el QR de Mercado Pago necesita al servidor.
    */
   function cobrarSinConexion() {
     setError("");
@@ -686,8 +691,9 @@ export default function VentasPage() {
       setError("Hay un QR de Mercado Pago sin dar de baja. Esperá a que vuelva la conexión para cobrar esta venta.");
       return;
     }
-    if (paymentMethod !== "cash" || clubpayElegido) {
-      setError("Sin conexión sólo se puede cobrar en efectivo y sin beneficio de ClubPay.");
+    const medio = MEDIOS_SIN_CONEXION.find((m) => m === paymentMethod);
+    if (!medio || clubpayElegido) {
+      setError("Sin conexión sólo se puede cobrar en efectivo, transferencia o billetera, y sin beneficio de ClubPay.");
       return;
     }
     const renglones = lines.filter((l) => l.quantity > 0);
@@ -699,8 +705,10 @@ export default function VentasPage() {
           productId: l.productId, name: l.name, quantity: l.quantity, unitPrice: l.unitPrice,
         })),
         total,
-        paidAmount: montoPagado && !isNaN(montoPagado) ? montoPagado : null,
+        // "Paga con" sólo existe en efectivo
+        paidAmount: medio === "cash" && montoPagado && !isNaN(montoPagado) ? montoPagado : null,
         customerId: customerId || null,
+        paymentMethod: medio,
       });
     } catch {
       // Sin registro no hay venta: que el cajero no entregue la mercadería
@@ -1217,8 +1225,8 @@ export default function VentasPage() {
               // si falta algo de configurar aparece apagado con el motivo.
               if (m.id === "mercadopago" && !mpEstado?.mostrador && !mpEstado?.motivo) return null;
               const mpApagado = m.id === "mercadopago" && !mpEstado?.mostrador;
-              // Sin conexión lo único que se puede dar por cobrado es efectivo
-              const sinRed = !conexion && m.id !== "cash";
+              // Sin conexión, sólo los medios que cobran por afuera del sistema
+              const sinRed = !conexion && !esMedioSinConexion(m.id);
               const disabled = (m.id === "account" && !customerId) || mpApagado || sinRed;
               return (
                 <button
@@ -1297,7 +1305,8 @@ export default function VentasPage() {
           )}
           {sinConexionEnApp && (
             <p className="muted">
-              <strong>Sin conexión:</strong> se puede cobrar sólo en efectivo. La venta se guarda en
+              <strong>Sin conexión:</strong> se puede cobrar en efectivo, transferencia o billetera.
+              Si el cliente paga con la app de Mercado Pago, elegí Billetera. La venta se guarda en
               esta caja, sale un comprobante provisorio y se registra sola cuando vuelva internet.
             </p>
           )}
@@ -1306,7 +1315,7 @@ export default function VentasPage() {
             style={{ maxWidth: 420 }}
             disabled={
               (paymentMethod === "account" && !customerId) || faltaPlata ||
-              (!conexion && !(enApp && paymentMethod === "cash" && !clubpayElegido))
+              (!conexion && !(enApp && esMedioSinConexion(paymentMethod) && !clubpayElegido))
             }
             onClick={() => {
               if (sinConexionEnApp) cobrarSinConexion();
@@ -1315,7 +1324,7 @@ export default function VentasPage() {
             }}
           >
             {sinConexionEnApp
-              ? "💵 Cobrar sin conexión (efectivo)"
+              ? `Cobrar sin conexión (${PAYMENT_METHODS.find((m) => m.id === paymentMethod)?.label.toLowerCase() ?? "efectivo"})`
               : paymentMethod === "mercadopago" ? "📲 Mostrar QR de Mercado Pago" : "✓ Validar y emitir ticket"}
           </button>
         </div>

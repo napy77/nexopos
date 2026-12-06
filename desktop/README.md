@@ -47,7 +47,7 @@ npm run dist                                # release/NexoPOS Setup x.y.z.exe
 - **Vender sin conexión**: si se corta con la caja abierta, el frontend avisa,
   apaga el menú y el cobro, y los recupera solo (`frontend/lib/conexion.ts`;
   sirve igual en el navegador). **Dentro de la app** se puede cobrar en
-  efectivo: la venta va a una cola local (`frontend/lib/ventas-offline.ts`),
+  efectivo, transferencia o billetera: la venta va a una cola local (`frontend/lib/ventas-offline.ts`),
   imprime un comprobante provisorio y se registra sola al volver. Que sea sólo
   en la app es a propósito: en un navegador, borrar los datos de navegación se
   lleva la cola.

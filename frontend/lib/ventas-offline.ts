@@ -27,11 +27,24 @@ export interface VentaOffline {
   items: { productId: number; name: string; quantity: number; unitPrice: number }[];
   total: number;
   paidAmount: number | null;
+  /**
+   * cash, transfer o wallet. Las ventas que se guardaron antes de que
+   * existiera este campo no lo tienen: eran todas en efectivo.
+   */
+  paymentMethod?: MedioSinConexion;
   /** Si el cajero había elegido un cliente. En efectivo es sólo un dato. */
   customerId: number | null;
   /** Sólo si el servidor la rechazó: por qué. Espera que alguien la mire. */
   motivo?: string;
 }
+
+/**
+ * Lo que se puede cobrar sin conexión: el cobro pasa por afuera del sistema
+ * y la venta sólo anota dónde quedó la plata. El backend acepta los mismos
+ * (MEDIOS_SIN_CONEXION en modules/sales.ts).
+ */
+export const MEDIOS_SIN_CONEXION = ["cash", "transfer", "wallet"] as const;
+export type MedioSinConexion = (typeof MEDIOS_SIN_CONEXION)[number];
 
 const KEY = "nexopos_ventas_sin_enviar";
 const KEY_NUMERO = "nexopos_provisorio_numero";
@@ -71,7 +84,7 @@ function escribir(cola: VentaOffline[]): void {
  * lanza el error: cobrar sin dejar registro es peor que no cobrar.
  */
 export function encolarVenta(
-  venta: Pick<VentaOffline, "items" | "total" | "paidAmount" | "customerId">
+  venta: Pick<VentaOffline, "items" | "total" | "paidAmount" | "customerId" | "paymentMethod">
 ): VentaOffline {
   // El número es de esta caja y no vuelve a empezar: dos comprobantes con el
   // mismo código en el mismo mostrador no se pueden distinguir después.
@@ -115,9 +128,10 @@ export async function enviarCola(): Promise<void> {
             items: venta.items.map((i) => ({
               productId: i.productId, quantity: i.quantity, unitPrice: i.unitPrice,
             })),
-            paymentMethod: "cash",
+            paymentMethod: venta.paymentMethod ?? "cash",
             discount: 0,
-            paidAmount: venta.paidAmount ?? undefined,
+            // "Paga con" es sólo del efectivo
+            paidAmount: (venta.paymentMethod ?? "cash") === "cash" ? venta.paidAmount ?? undefined : undefined,
             customerId: venta.customerId ?? undefined,
             offline: { id: venta.id, soldAt: venta.soldAt, code: venta.code },
           }),

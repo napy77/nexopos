@@ -45,6 +45,10 @@ const MEDIOS = [
   { id: "mercadopago", label: "Mercado Pago", icon: "📲", enCajon: false },
 ];
 
+const MEDIO_SIN_CONEXION: Record<string, string> = {
+  cash: "Efectivo", transfer: "Transferencia", wallet: "Billetera",
+};
+
 export default function CajaPage() {
   const [estado, setEstado] = useState<Estado | null>(null);
   const [historial, setHistorial] = useState<SesionCerrada[]>([]);
@@ -156,11 +160,11 @@ export default function CajaPage() {
           <h2>Ventas cobradas sin conexión</h2>
           <p className="muted">
             Están guardadas en esta caja. Las que dicen «por enviar» se registran solas; las
-            rechazadas necesitan que las cargues a mano, porque esa plata ya está en el cajón.
+            rechazadas necesitan que las cargues a mano, porque esa plata ya se cobró.
           </p>
           <table>
             <thead>
-              <tr><th>Comprobante</th><th>Hora</th><th>Total</th><th>Estado</th><th></th></tr>
+              <tr><th>Comprobante</th><th>Hora</th><th>Total</th><th>Medio</th><th>Estado</th><th></th></tr>
             </thead>
             <tbody>
               {sinEnviar.map((v) => (
@@ -168,6 +172,7 @@ export default function CajaPage() {
                   <td>{v.code}</td>
                   <td>{new Date(v.soldAt).toLocaleString("es-AR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</td>
                   <td>{money(v.total)}</td>
+                  <td>{MEDIO_SIN_CONEXION[v.paymentMethod ?? "cash"]}</td>
                   <td>
                     {v.motivo ? <span className="error">Rechazada: {v.motivo}</span> : "Por enviar"}
                     {v.motivo && (
