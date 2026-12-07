@@ -60,6 +60,19 @@ export async function printCierreCaja(sessionId: number, settings?: PrintSetting
   return printDesdeApi(`/api/caja/${sessionId}/resumen.html?width=${width}`);
 }
 
+/**
+ * Imprime el resumen de ventas (por medio de pago y producto por producto) de
+ * un día o de un turno de caja. No es el cierre: ése es el arqueo del cajón.
+ */
+export async function printResumenVentas(
+  corte: { dia: string } | { turno: number },
+  settings?: PrintSettings
+): Promise<void> {
+  const { width } = settings ?? loadPrintSettings();
+  const q = "dia" in corte ? `date=${corte.dia}` : `turno=${corte.turno}`;
+  return printDesdeApi(`/api/reports/resumen.html?${q}&width=${width}`);
+}
+
 /** Pide el HTML a la API (con el token) y lo manda a la impresora. */
 async function printDesdeApi(path: string): Promise<void> {
   const res = await fetch(path, { headers: { Authorization: `Bearer ${getToken()}` } });

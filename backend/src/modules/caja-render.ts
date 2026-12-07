@@ -1,3 +1,4 @@
+import { ZONA } from "../lib/fechas.js";
 import {
   estilosImpresion, escape, fmtMoney, PAYMENT_LABEL,
   type AnchoImpresion,
@@ -44,6 +45,8 @@ const fecha = (v: string | Date, angosto: boolean) =>
     ...(angosto ? {} : { year: "numeric" }),
     hour: "2-digit", minute: "2-digit",
     hour12: false,
+    // La hora del negocio: el servidor está en UTC y el cierre salía 3 h corrido.
+    timeZone: ZONA,
   });
 
 const fila = (etiqueta: string, valor: string, clase = "") =>
@@ -61,7 +64,8 @@ export function renderCierreHtml(
   // Orden fijo: el resumen guardado es JSONB y Postgres no conserva el orden
   // en que se escribieron las claves. Solo se listan los medios con
   // movimiento, para no llenar el ticket de ceros.
-  const ORDEN_MEDIOS = ["cash", "wallet", "card", "transfer", "account", "clubpay"];
+  // "clubpay" queda por los cierres guardados antes de Mercado Pago.
+  const ORDEN_MEDIOS = ["cash", "wallet", "card", "transfer", "account", "mercadopago", "clubpay"];
   const ventas = ORDEN_MEDIOS
     .map((medio) => [medio, r.ventasPorMedio[medio]] as const)
     .filter(([, v]) => v && (v.total !== 0 || v.tickets !== 0))
