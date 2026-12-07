@@ -68,6 +68,12 @@ política de disponibilidad (`stock` o `declared`, con cupo del día), si es
 insumo, si se publica en la tienda, si es del catálogo propio (`b2b_propio`) y
 si el precio lo escribió una persona (`precio_manual`).
 
+`quantity` se mueve igual en las dos políticas: la venta y el pedido aceptado
+restan, el reembolso y el pedido cancelado suman. En `declared` (lo que hace
+el comercio) no es inventario sino lo que el comerciante calcula que tiene, y
+es lo que ve en la caja; la tienda no lo usa (ve el estado y el cupo). Hasta
+el 7/12 la venta de un `declared` no lo restaba y el reembolso sí lo sumaba.
+
 `UNIQUE (commerce_id, product_id)`.
 
 ### `customers` y cuenta corriente

@@ -141,13 +141,14 @@ export async function aceptarPedido(
       );
       // Como en el mostrador: no se frena por falta de stock. El conteo puede
       // estar atrasado y el que sabe si están es el que va a buscarlos.
+      // Igual que en el mostrador, el declarado también resta su cantidad
+      // (ver POST /api/sales).
+      await client.query(
+        "UPDATE stock_items SET quantity = quantity - $3, updated_at = now() WHERE commerce_id = $1 AND product_id = $2",
+        [commerceId, l.product_id, l.quantity]
+      );
       if (rows[0]?.availability_policy === "declared") {
         await descontarCupo(client, commerceId, Number(l.product_id), Number(l.quantity));
-      } else {
-        await client.query(
-          "UPDATE stock_items SET quantity = quantity - $3, updated_at = now() WHERE commerce_id = $1 AND product_id = $2",
-          [commerceId, l.product_id, l.quantity]
-        );
       }
       // El movimiento queda donde se movió la mercadería —al aceptar— y no al
       // entregar: si no, el inventario cambia sin que nada lo explique.
@@ -248,7 +249,7 @@ export async function cancelarPedido(
       for (const l of lineas) {
         await client.query(
           `UPDATE stock_items SET quantity = quantity + $3, updated_at = now()
-            WHERE commerce_id = $1 AND product_id = $2 AND availability_policy = 'stock'`,
+            WHERE commerce_id = $1 AND product_id = $2`,
           [commerceId, l.product_id, l.quantity]
         );
       }

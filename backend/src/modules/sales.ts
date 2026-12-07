@@ -159,17 +159,19 @@ salesRouter.post("/", async (req, res, next) => {
       if (!unitPrice) throw new HttpError(400, `El producto ${item.productId} no tiene precio de venta definido`);
       lines.push({ productId: item.productId, quantity: item.quantity, unitPrice });
 
-      // Un producto declarado no tiene inventario que descontar: tiene, si
-      // acaso, un cupo del día. Descontarle stock a la pizza sería inventar un
-      // número que después no coincide con nada.
+      // También el producto declarado (lo que hace el comercio) resta su
+      // cantidad. No es un inventario sino lo que el comerciante calcula que
+      // tiene —hizo 100 sandwiches—, y es lo que la caja muestra en la
+      // grilla: si no baja al vender, no le sirve para ver cuántos quedan. El
+      // reembolso ya la devolvía, y el número sólo subía. Nunca toca
+      // insumos, y el cupo del día (si tiene) se descuenta aparte.
+      await client.query(
+        `UPDATE stock_items SET quantity = quantity - $3, updated_at = now()
+         WHERE commerce_id = $1 AND product_id = $2`,
+        [commerceId, item.productId, item.quantity]
+      );
       if (rows[0].availability_policy === "declared") {
         await descontarCupo(client, commerceId, item.productId, item.quantity);
-      } else {
-        await client.query(
-          `UPDATE stock_items SET quantity = quantity - $3, updated_at = now()
-           WHERE commerce_id = $1 AND product_id = $2`,
-          [commerceId, item.productId, item.quantity]
-        );
       }
     }
 

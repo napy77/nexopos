@@ -83,9 +83,11 @@ export function disponibilidadDe(fila: FilaDisponibilidad | null | undefined): A
 /**
  * Descuenta el cupo del día por una venta.
  *
- * Se llama dentro de la transacción de la venta. Los productos por `stock`
- * descuentan inventario; los `declared` con cupo descuentan el contador, y los
- * `declared` sin cupo no descuentan nada —no hay qué descontar—.
+ * Se llama dentro de la transacción de la venta, además de restar la
+ * cantidad, que se resta siempre: en el declarado es el número que el
+ * comerciante cargó como lo que más o menos tiene, y el que ve en la caja.
+ * Los `declared` con cupo descuentan además el contador del día; sin cupo,
+ * esto no hace nada.
  *
  * Nunca frena la venta: si alguien vendió la pizza 21 de un cupo de 20, la
  * vendió, y el mostrador no es lugar para discutir con el software.
