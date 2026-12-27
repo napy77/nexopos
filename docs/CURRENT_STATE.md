@@ -7,7 +7,7 @@ es parte de terminar un cambio.**
 
 ## En producción
 
-`https://nexopos.app` · último commit desplegado: **`9c51fb7`** (visto en `/health` el 27/12)
+`https://nexopos.app` · último commit desplegado: **`e25811d`** (visto en `/health` el 27/12)
 (verificable en `GET /health`, que devuelve el commit y cuándo arrancó).
 
 Comercios reales en uso conocidos: **Jure Hnos** y **Supermercado Delfín**
@@ -153,7 +153,8 @@ en la base). La `053_iva_de_la_ganancia.sql` corrige la alícuota anotada en los
 renglones vendidos desde el 27/12; no toca precios ni costos. Corren solas al arrancar el backend.
 `052_formatos_y_capas_de_costo.sql` se aplicó el 27/12: unió
 productos repetidos (copia en `respaldo_052_*`, la cantidad sale en el log) y
-hizo releer el catálogo entero, unas 145 páginas (falta confirmar que terminó). Si `045_cuenta_clubpay_unica.sql` encuentra cuentas de ClubPay
+hizo releer el catálogo entero, unas 145 páginas (terminó
+el 27/12 a las 22:23 UTC, según el log de NexoB2B). Si `045_cuenta_clubpay_unica.sql` encuentra cuentas de ClubPay
 repetidas no crea el índice y lo avisa en el log del arranque.
 
 ## Desarrollo local
