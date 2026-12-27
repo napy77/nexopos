@@ -42,7 +42,7 @@ stockRouter.get("/", async (req, res, next) => {
               p.brand, p.descripcion,
               p.pasillo_id, p.pasillo_nombre, p.rubro_id, p.rubro_nombre,
               p.subrubro_id, p.subrubro_nombre,
-              p.origen, p.plu, p.venta_por_peso,
+              p.origen, p.plu, p.venta_por_peso, p.alicuota_iva,
               s.quantity, s.cost, s.sale_price, s.min_stock, s.updated_at,
               (s.quantity <= s.min_stock) AS low_stock,
               -- En qué se desarma (null = no se puede) y el EAN de lo que sale:
@@ -451,6 +451,8 @@ const productoPropioSchema = z.object({
   cost: z.coerce.number().nonnegative().optional(),
   salePrice: z.coerce.number().positive(),
   minStock: z.coerce.number().nonnegative().optional(),
+  // Opcional: la app instalada no la manda
+  alicuotaIva: z.number().min(0).max(100).optional(),
 });
 
 /**
@@ -482,8 +484,8 @@ stockRouter.post("/producto-propio", async (req, res, next) => {
       `INSERT INTO products
          (commerce_id, origen, name, brand, category, ean, plu,
           venta_por_peso, unit, descripcion, image_url,
-          pasillo_id, pasillo_nombre, rubro_id, rubro_nombre, subrubro_id, subrubro_nombre, synced_at)
-       VALUES ($1, 'propio', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
+          pasillo_id, pasillo_nombre, rubro_id, rubro_nombre, subrubro_id, subrubro_nombre, alicuota_iva, synced_at)
+       VALUES ($1, 'propio', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now())
        RETURNING id`,
       [
         commerceId,
@@ -502,6 +504,7 @@ stockRouter.post("/producto-propio", async (req, res, next) => {
         body.rubroNombre ?? null,
         body.subrubroId ?? null,
         body.subrubroNombre ?? null,
+        body.alicuotaIva ?? null,
       ]
     );
 
@@ -578,7 +581,8 @@ stockRouter.put("/producto-propio/:productId", async (req, res, next) => {
          category = $8,
          pasillo_id = $9, pasillo_nombre = $10,
          rubro_id = $11, rubro_nombre = $12,
-         subrubro_id = $13, subrubro_nombre = $14
+         subrubro_id = $13, subrubro_nombre = $14,
+         alicuota_iva = COALESCE($16::numeric, alicuota_iva)
        WHERE id = $15`,
       [
         body.nombre ?? null,
@@ -593,6 +597,7 @@ stockRouter.put("/producto-propio/:productId", async (req, res, next) => {
         body.rubroId ?? null, body.rubroNombre ?? null,
         body.subrubroId ?? null, body.subrubroNombre ?? null,
         productId,
+        body.alicuotaIva ?? null,
       ]
     );
     if (body.imagenUrl) {

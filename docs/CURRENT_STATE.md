@@ -114,11 +114,13 @@ documento de refuerzo. Avisa en el alta y lista los sospechosos. **No fusiona.**
 - **Una venta con ClubPay o Mercado Pago pide otra conexión dentro de la
   transacción** (`clubpayKey(req)`): con diez a la vez el backend se puede
   trabar. En `audit()`, que lo hacía siempre, ya está corregido (DEC-026).
-- **Ganancia sale inflada si el comercio apagó «Sumarle el IVA»**, o si el
-  producto no tiene alícuota: compara precio final contra costo neto. Propuesta en
-  `RESPUESTA-3-CR-0005-AJUSTES-A-NEXO-ECOSYSTEM.md`, **sin programar**: espera a
-  German y Matías. Ahí están también «El stock lo maneja mi sistema» (comercios con
-  ERP) y «Dar de baja» un producto.
+- **Productos sin alícuota de IVA.** Sus ventas no entran en Ganancia (se muestran
+  aparte) y Márgenes les calcula el precio sin IVA. Los propios se corrigen en
+  Editar ficha. Cuántos precios quedaron sin IVA en producción, sin confirmar:
+  `deploy/cr-0005-precios-sin-iva.sh`.
+- **Dos propuestas del CR-0005 esperan a German:** «El stock lo maneja mi sistema»
+  (comercios con ERP) y «Dar de baja» un producto. En
+  `RESPUESTA-3-CR-0005-AJUSTES-A-NEXO-ECOSYSTEM.md`.
 - **No hay tests automatizados.** La verificación es manual contra la base y la
   API. Es la deuda más grande del proyecto.
 
@@ -146,8 +148,9 @@ documento de refuerzo. Avisa en el alta y lista los sospechosos. **No fusiona.**
 
 ## Migraciones
 
-**52 en el repo, 52 en producción** (deducido del commit desplegado, no mirado
-en la base). Corren solas al arrancar el backend.
+**53 en el repo, 52 en producción** (deducido del commit desplegado, no mirado
+en la base). La `053_iva_de_la_ganancia.sql` corrige la alícuota anotada en los
+renglones vendidos desde el 27/12; no toca precios ni costos. Corren solas al arrancar el backend.
 `052_formatos_y_capas_de_costo.sql` se aplicó el 27/12: unió
 productos repetidos (copia en `respaldo_052_*`, la cantidad sale en el log) y
 hizo releer el catálogo entero, unas 145 páginas (falta confirmar que terminó). Si `045_cuenta_clubpay_unica.sql` encuentra cuentas de ClubPay

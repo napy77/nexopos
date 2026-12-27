@@ -1,5 +1,6 @@
 import { pool } from "../db.js";
 import { config } from "../config.js";
+import { HttpError } from "../middleware/error.js";
 import {
   fichasModificadas, isMockMode, type B2BFicha, type B2BPresentacionMaestra, type CursorFichas,
 } from "../integrations/nexob2b.js";
@@ -21,6 +22,13 @@ const CLAVE = "fichas-b2b";
 
 /** Cada hora. Casi siempre no hay nada; cuando hay, llega en el día. */
 const CADA = 3600_000;
+
+/**
+ * Si NexoB2B no contesta. Cuando despliega, se reinicia y corta lo que se estaba
+ * leyendo: el 27/12 pasó dos veces en media hora y la relectura del catálogo
+ * quedó por la mitad, esperando la hora siguiente.
+ */
+const REINTENTO = 5 * 60_000;
 
 /**
  * Cómo se llama en el POS la línea de una presentación.
@@ -258,6 +266,9 @@ export function iniciarFichas(): void {
          ON CONFLICT (clave) DO UPDATE SET corrida_at = now(), ultimo_error = EXCLUDED.ultimo_error`,
         [CLAVE, detalle.slice(0, 400)]
       ).catch(() => {});
+      // Sólo lo pasajero: una clave rechazada o un cursor trabado no se
+      // arreglan insistiendo. Sigue desde la última página guardada.
+      if (err instanceof HttpError && err.status >= 500) setTimeout(correr, REINTENTO).unref();
     });
   // No al arrancar de una: el primer arranque después de un deploy tiene la
   // migración recién aplicada y el resto de los servicios subiendo.

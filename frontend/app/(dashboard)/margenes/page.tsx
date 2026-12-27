@@ -355,7 +355,7 @@ export default function MargenesPage() {
                                 {m.nivel === "global" ? "general" : NIVEL_LABEL[m.nivel ?? "global"].toLowerCase()}
                               </span>
                             </td>
-                            {sim.sumaIva && <td className="num muted">{m.alicuota ?? 0}%</td>}
+                            {sim.sumaIva && <td className="num muted">{m.alicuota === null ? "falta" : `${m.alicuota}%`}</td>}
                             <td className="num muted">
                               {m.precioActual === null ? "—" : money(m.precioActual)}
                             </td>

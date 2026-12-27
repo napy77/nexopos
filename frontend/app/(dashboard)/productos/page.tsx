@@ -11,7 +11,7 @@ interface StockItem {
   origen: string; plu: string | null; venta_por_peso: boolean;
   image_url: string | null; imagen_propia: boolean;
   imagenes?: { url: string; tipo?: string }[] | null;
-  brand: string | null; descripcion: string | null;
+  brand: string | null; descripcion: string | null; alicuota_iva: string | null;
   pasillo_id: string | null; rubro_id: string | null; subrubro_id: string | null;
   pasillo_nombre: string | null; rubro_nombre: string | null; subrubro_nombre: string | null;
   desarma_en: { formato: string; inferior: string; contiene: number; inferiorCantidad: number } | null;
@@ -44,6 +44,25 @@ function buildOpciones(producto: B2BProductoMaestro): B2BPresentacionMaestra[] {
     factor: 1,
     ean_propio: null,
   }];
+}
+
+/** Sin elegir no se manda: no se sabe, que no es lo mismo que exento. */
+const ivaElegido = (form: FormData): number | undefined =>
+  form.get("alicuotaIva") ? Number(form.get("alicuotaIva")) : undefined;
+
+/** Hace falta para saber cuánto se ganó: el IVA que se cobra no es ganancia. */
+function ElegirIva({ actual }: { actual?: string | null }) {
+  return (
+    <select name="alicuotaIva" defaultValue={actual == null ? "" : String(Number(actual))} aria-label="IVA">
+      {actual == null && <option value="">IVA…</option>}
+      {actual != null && ![21, 10.5, 27, 0].includes(Number(actual)) &&
+        <option value={String(Number(actual))}>IVA {num(actual)}%</option>}
+      <option value="21">IVA 21%</option>
+      <option value="10.5">IVA 10,5%</option>
+      <option value="27">IVA 27%</option>
+      <option value="0">Exento</option>
+    </select>
+  );
 }
 
 /** El EAN de la ficha es el de la unidad: una caja sin código propio no tiene. */
@@ -220,6 +239,7 @@ export default function ProductosPage() {
           cost: num("cost"),
           salePrice: num("salePrice"),
           minStock: num("minStock"),
+          alicuotaIva: ivaElegido(form),
         }),
       });
       setShowPropio(false);
@@ -399,6 +419,7 @@ export default function ProductosPage() {
           plu: String(form.get("plu") || "") || undefined,
           ventaPorPeso: form.get("ventaPorPeso") === "on",
           imagenUrl: fotoNueva ?? undefined,
+          alicuotaIva: ivaElegido(form),
         }),
       });
       setEditandoPropio(null);
@@ -570,7 +591,8 @@ export default function ProductosPage() {
             </div>
             <div className="toolbar">
               <input name="quantity" type="number" step="any" min="0" placeholder={porPeso ? "Stock inicial (kg)" : "Stock inicial"} style={{ width: 160 }} />
-              <input name="cost" type="number" step="0.01" min="0" placeholder={porPeso ? "Costo por kg" : "Costo unitario"} style={{ width: 150 }} />
+              <input name="cost" type="number" step="0.01" min="0" placeholder={porPeso ? "Costo por kg sin IVA" : "Costo sin IVA"} style={{ width: 170 }} />
+              <ElegirIva />
               <input name="salePrice" type="number" step="0.01" min="0.01" required placeholder={porPeso ? "Precio por kg *" : "Precio de venta *"} style={{ width: 160 }} />
               <input name="minStock" type="number" step="any" min="0" placeholder="Stock mínimo" style={{ width: 130 }} />
             </div>
@@ -1021,6 +1043,7 @@ export default function ProductosPage() {
             <div className="toolbar">
               <input name="ean" defaultValue={editandoPropio.ean ?? ""} placeholder="Código de barras (EAN)" style={{ width: 220 }} />
               <input name="plu" defaultValue={editandoPropio.plu ?? ""} placeholder="Código de balanza (PLU)" style={{ width: 200 }} />
+              <ElegirIva actual={editandoPropio.alicuota_iva} />
               <label className="switch-row" style={{ padding: 0 }}>
                 <input
                   type="checkbox" name="ventaPorPeso"

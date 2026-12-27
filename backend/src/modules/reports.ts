@@ -207,15 +207,20 @@ reportsRouter.get("/receivables", async (req, res, next) => {
  * botellas son 17 botellas. Los reembolsos son ventas en negativo y restan
  * solos. Lo vendido antes de guardar el costo se informa aparte: contarlo como
  * ganancia entera sería inventarla.
+ *
+ * Siempre neto contra neto: el precio es final y el IVA nunca es ganancia. Si el
+ * producto no tiene alícuota no se supone 21: también va aparte, y entra solo en
+ * la cuenta cuando alguien se la carga.
  */
 const GANANCIA = `
   WITH r AS (
     SELECT p.id, p.ficha_id, p.name, p.unit, p.brand, p.ean,
            i.quantity, i.costo_total, i.costo_estimado,
+           COALESCE(i.iva, p.alicuota_iva) AS iva,
            i.quantity * i.unit_price
              -- El descuento es de toda la venta: a cada renglón le toca su parte
              * CASE WHEN s.subtotal <> 0 THEN GREATEST(1 - s.discount / s.subtotal, 0) ELSE 1 END
-             / (1 + COALESCE(i.iva, 0) / 100) AS neto,
+             / (1 + COALESCE(i.iva, p.alicuota_iva, 0) / 100) AS neto,
            i.quantity * i.costo_ultimo - i.costo_total AS extra,
            COALESCE(f.factor / minimo.factor, 1) AS unidades, minimo.nombre AS minimo_nombre, f.ficha_nombre
       FROM sale_items i
@@ -230,11 +235,12 @@ const GANANCIA = `
   SELECT COALESCE(MAX(ficha_nombre), MAX(name)) AS nombre,
          COALESCE(MAX(minimo_nombre), MAX(unit)) AS unidad,
          SUM(quantity * unidades) AS cantidad,
-         SUM(neto) FILTER (WHERE costo_total IS NOT NULL) AS venta,
-         SUM(costo_total) AS costo,
-         SUM(extra) AS extraordinario,
+         SUM(neto) FILTER (WHERE iva IS NOT NULL AND costo_total IS NOT NULL) AS venta,
+         SUM(costo_total) FILTER (WHERE iva IS NOT NULL) AS costo,
+         SUM(extra) FILTER (WHERE iva IS NOT NULL) AS extraordinario,
          SUM(neto) FILTER (WHERE costo_total IS NULL) AS sin_costo,
-         SUM(neto) FILTER (WHERE costo_estimado) AS estimado
+         SUM(neto) FILTER (WHERE iva IS NULL AND costo_total IS NOT NULL) AS sin_alicuota,
+         SUM(neto) FILTER (WHERE iva IS NOT NULL AND costo_estimado) AS estimado
     FROM r
    WHERE $4::text = '' OR name ILIKE '%' || $4 || '%' OR ean = $4 OR brand ILIKE '%' || $4 || '%'
    GROUP BY COALESCE(ficha_id, 'p' || id)`;
@@ -263,17 +269,17 @@ reportsRouter.get("/ganancia", async (req, res, next) => {
         nombre: r.nombre, unidad: r.unidad, cantidad: Number(r.cantidad),
         venta: dos(venta), costo: dos(costo), ganancia: dos(venta - costo),
         normal: dos(venta - costo - extra), extraordinario: dos(extra),
-        sinCosto: dos(Number(r.sin_costo ?? 0)), estimado: dos(Number(r.estimado ?? 0)),
+        sinCosto: dos(Number(r.sin_costo ?? 0)), sinAlicuota: dos(Number(r.sin_alicuota ?? 0)), estimado: dos(Number(r.estimado ?? 0)),
       };
-    }).filter((p) => p.cantidad !== 0 || p.venta !== 0 || p.sinCosto !== 0)
+    }).filter((p) => p.cantidad !== 0 || p.venta !== 0 || p.sinCosto !== 0 || p.sinAlicuota !== 0)
       .sort((a, b) => b.ganancia - a.ganancia || a.nombre.localeCompare(b.nombre));
-    const suma = (k: "venta" | "costo" | "ganancia" | "normal" | "extraordinario" | "sinCosto" | "estimado") =>
+    const suma = (k: "venta" | "costo" | "ganancia" | "normal" | "extraordinario" | "sinCosto" | "sinAlicuota" | "estimado") =>
       dos(productos.reduce((t, p) => t + p[k], 0));
     res.json({
       desde, hasta,
       total: {
         venta: suma("venta"), costo: suma("costo"), ganancia: suma("ganancia"), normal: suma("normal"),
-        extraordinario: suma("extraordinario"), sinCosto: suma("sinCosto"), estimado: suma("estimado"),
+        extraordinario: suma("extraordinario"), sinCosto: suma("sinCosto"), sinAlicuota: suma("sinAlicuota"), estimado: suma("estimado"),
         beneficiosClubpay: Number(cupon.total),
       },
       productos,

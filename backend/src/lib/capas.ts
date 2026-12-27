@@ -37,7 +37,8 @@ export interface Movido {
   estimado: boolean;
   detalle: CapaUsada[];
   /** Alícuota incluida en el precio de mostrador de este producto. */
-  iva: number;
+  /** null = el producto no tiene alícuota cargada. No es lo mismo que 0 (exento). */
+  iva: number | null;
 }
 
 /** Las cantidades son NUMERIC(12,3); sin esto, 0.1 + 0.2 deja restos. */
@@ -73,13 +74,11 @@ export async function moverStock(
 ): Promise<Movido> {
   const { commerceId, productId } = m;
   const { rows: [fila] } = await client.query(
-    // El comerciante que no le suma IVA al precio (ver Márgenes) tampoco se lo
-    // tiene que sacar para saber cuánto ganó.
-    `SELECT s.quantity, s.cost,
-            CASE WHEN c.margen_suma_iva THEN COALESCE(p.alicuota_iva, 0) ELSE 0 END AS iva
+    // La alícuota tal cual, sin mirar si el comercio le suma IVA al precio en
+    // Márgenes: el precio del mostrador es siempre final (ADR-0004).
+    `SELECT s.quantity, s.cost, p.alicuota_iva AS iva
        FROM stock_items s
        JOIN products p ON p.id = s.product_id
-       JOIN commerces c ON c.id = s.commerce_id
       WHERE s.commerce_id = $1 AND s.product_id = $2
         FOR UPDATE OF s`,
     [commerceId, productId]
@@ -91,7 +90,7 @@ export async function moverStock(
   const despues = tres(antes + delta);
   const costoUltimo = fila.cost === null ? null : Number(fila.cost);
   const resultado: Movido = {
-    antes, despues, costoTotal: 0, costoUltimo, estimado: false, detalle: [], iva: Number(fila.iva),
+    antes, despues, costoTotal: 0, costoUltimo, estimado: false, detalle: [], iva: fila.iva === null ? null : Number(fila.iva),
   };
   if (delta === 0) return resultado;
 

@@ -428,3 +428,16 @@ quedaba trabado entero.
 
 **Consecuencias.** No pedir otra conexión de `pool` dentro de una transacción.
 Una venta con ClubPay o Mercado Pago todavía lo hace (`clubpayKey(req)`).
+
+---
+
+## DEC-027 · La ganancia es siempre neto contra neto
+
+**Fecha:** 27 de diciembre de 2026 · **Estado:** vigente · ADR-0004, punto 6
+
+**Decisión.** Margen = precio sin IVA − costo sin IVA, esté como esté «Sumarle el
+IVA» en Márgenes. El precio se muestra siempre final. Si el producto no tiene
+alícuota, su venta va aparte: no se supone 21.
+
+**Motivo.** El IVA nunca es ganancia (German). La primera versión lo descontaba sólo
+con la opción prendida, y una opción para calcular precios cambiaba la ganancia.

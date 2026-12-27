@@ -7,7 +7,7 @@ import { num } from "@/components/Desarmar";
 interface Fila {
   nombre: string; unidad: string; cantidad: number;
   venta: number; costo: number; ganancia: number; normal: number; extraordinario: number;
-  sinCosto: number; estimado: number;
+  sinCosto: number; sinAlicuota: number; estimado: number;
 }
 interface Ganancia {
   desde: string; hasta: string; productos: Fila[];
@@ -50,6 +50,9 @@ export default function GananciaPage() {
   return (
     <div>
       <h1>Ganancia</h1>
+      <p className="muted">
+        Precio <strong>sin IVA</strong> menos costo <strong>sin IVA</strong>: el IVA que cobrás no es ganancia.
+      </p>
       <div className="toolbar">
         <label className="muted">Desde</label>
         <input type="date" value={desde} max={hasta} onChange={(e) => setDesde(e.target.value)} />
@@ -90,6 +93,13 @@ export default function GananciaPage() {
           productos sin costo cargado, o ventas anteriores a que se empezara a guardar.
         </p>
       )}
+      {t && t.sinAlicuota > 0 && (
+        <p className="muted">
+          <span className="badge warn">Falta el IVA</span>{" "}
+          {plata(t.sinAlicuota)} vendidos de productos sin IVA cargado, que no entran en la cuenta: no sabemos cuánto de ese
+          precio es IVA. Si el producto es tuyo, elegilo en Productos → Editar ficha y se suma solo.
+        </p>
+      )}
       {t && t.estimado > 0 && (
         <p className="muted">
           {plata(t.estimado)} se vendieron con el stock en cero o menos: a esas unidades se les puso el último costo.
@@ -116,6 +126,7 @@ export default function GananciaPage() {
                 <td>
                   {p.nombre}
                   {p.sinCosto !== 0 && <span className="badge warn" style={{ marginLeft: 6 }} title={`${plata(p.sinCosto)} sin costo registrado`}>sin costo</span>}
+                  {p.sinAlicuota !== 0 && <span className="badge warn" style={{ marginLeft: 6 }} title={`${plata(p.sinAlicuota)} vendidos, sin saber cuánto es IVA`}>falta el IVA</span>}
                 </td>
                 <td className="num">{num(p.cantidad)} {p.unidad}</td>
                 <td className="num">{plata(p.venta)}</td>

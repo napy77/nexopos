@@ -117,7 +117,8 @@ registro, y la caja (`cash_session_id`) es la que estaba abierta al registrar.
 
 Desde la 052 cada línea guarda, al vender: `costo_total` (PEPS), `costo_ultimo`,
 `costo_estimado` (se vendió sin stock y se usó el último costo), `costo_detalle`
-(de qué capas salió, para devolverlas en el reembolso) e `iva`. `order_lines`
+(de qué capas salió, para devolverlas en el reembolso) e `iva` (la alícuota del
+producto; NULL es «no se sabe», 0 es exento). `order_lines`
 lleva lo mismo desde que se acepta el pedido. En las ventas anteriores es NULL.
 
 ### `orders` / `order_lines`

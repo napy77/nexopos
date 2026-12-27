@@ -85,8 +85,9 @@ el código.**
 - **Formatos (CR-0005):** de `presentaciones` sale la escalera (`formatos`),
   con `factor` solo; no se usan `unidades_nivel_anterior` ni `orden`. El EAN de
   la ficha es el de la unidad: una caja sin `ean_propio` queda sin EAN.
-  *Pendiente de NexoB2B:* cambiar una presentación no mueve
-  `ficha_actualizada_at`, así que un factor corregido no llega.
+  Desde el 27/12 cambiar una presentación mueve `ficha_actualizada_at`.
+- **Si NexoB2B no contesta (5xx o red)** se reintenta a los cinco minutos desde la
+  última página guardada. Sus despliegues cortan la lectura.
 
 ### Stock compartido (sólo el híbrido)
 - **Dirección:** los dos sentidos
