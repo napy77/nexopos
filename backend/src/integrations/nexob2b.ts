@@ -357,6 +357,22 @@ const MOCK_SUBRUBROS = [
 ];
 const MOCK_MARCAS = ["Cocinero", "Arcor", "Coca-Cola", "Ala", "Quilmes", "Molinos"];
 
+/**
+ * Las presentaciones de una ficha de prueba. Uno de cada diez viene además en
+ * pallet: es el único caso con dos escalones, y el que hay que poder probar.
+ */
+function mockPresentaciones(i: number): { sufijo: string; nombre: string; factor: number }[] {
+  return [
+    { sufijo: "u", nombre: "Unidad", factor: 1 },
+    { sufijo: "b", nombre: "Bulto x12", factor: 12 },
+    ...(i % 10 === 0 ? [{ sufijo: "p", nombre: "Pallet x20 bultos", factor: 240 }] : []),
+  ];
+}
+const mockMaestras = (pmId: string): B2BPresentacionMaestra[] =>
+  mockPresentaciones(Number(pmId.split("_").at(-1))).map((x) => ({
+    id: `pp_${pmId}_${x.sufijo}`, nombre: x.nombre, factor: x.factor, ean_propio: null,
+  }));
+
 function mockProductos(): B2BProducto[] {
   const productos: B2BProducto[] = [];
   for (let i = 1; i <= 60; i++) {
@@ -393,16 +409,13 @@ function mockProductos(): B2BProducto[] {
           mayorista_nombre: may.nombre,
           mayorista_logo: may.logo_url,
           tiene_alta: may.solicitud?.estado === "aceptado",
-          presentaciones: [
-            {
-              id: `pmp_mock_${i}_${w}_u`, nombre: "Unidad", factor: 1, ean_propio: null,
-              precio: base, precio_lista: Math.round(base * 1.05), stock: 300 - (i % 90),
-            },
-            {
-              id: `pmp_mock_${i}_${w}_b`, nombre: "Bulto x12", factor: 12, ean_propio: null,
-              precio: Math.round(base * 12 * 0.93), precio_lista: base * 12, stock: 40,
-            },
-          ],
+          presentaciones: mockPresentaciones(i).map((x) => ({
+            id: `pmp_mock_${i}_${w}_${x.sufijo}`, presentacion_id: `pp_pm_mock_${i}_${x.sufijo}`,
+            nombre: x.nombre, factor: x.factor, ean_propio: null,
+            precio: x.factor === 1 ? base : Math.round(base * x.factor * 0.93),
+            precio_lista: Math.round(base * x.factor * (x.factor === 1 ? 1.05 : 1)),
+            stock: x.factor === 1 ? 300 - (i % 90) : 40,
+          })),
         };
       }),
     });
@@ -722,10 +735,7 @@ export async function buscarCatalogoMaestro(
       pasillo_id: p.pasillo_id, pasillo_nombre: p.pasillo_nombre,
       rubro_id: p.rubro_id, rubro_nombre: p.rubro_nombre,
       subrubro_id: p.subrubro_id, subrubro_nombre: p.subrubro_nombre,
-      presentaciones: [
-        { id: `pp_${p.id}_u`, nombre: "Unidad", factor: 1, ean_propio: null },
-        { id: `pp_${p.id}_b`, nombre: "Bulto x12", factor: 12, ean_propio: null },
-      ],
+      presentaciones: mockMaestras(p.id),
     }));
   }
   const params = new URLSearchParams();
@@ -1193,7 +1203,17 @@ export interface CursorFichas {
 export async function fichasModificadas(
   cursor: CursorFichas, limite = 500
 ): Promise<{ fichas: B2BFicha[]; hayMas: boolean; siguiente: CursorFichas | null }> {
-  if (isMockMode()) return { fichas: [], hayMas: false, siguiente: null };
+  if (isMockMode()) {
+    // Todas la primera vez y después nada, como un catálogo que no cambió.
+    if (cursor.desde_id === "mock") return { fichas: [], hayMas: false, siguiente: null };
+    const ahora = new Date().toISOString();
+    return {
+      fichas: MOCK_PRODUCTOS.map(({ mayoristas: _, ...p }) => ({
+        ...p, descripcion: p.descripcion ?? null, presentaciones: mockMaestras(p.id), actualizado_at: ahora,
+      })),
+      hayMas: false, siguiente: { desde: ahora, desde_id: "mock" },
+    };
+  }
 
   const params = new URLSearchParams({ desde: cursor.desde, limite: String(limite) });
   if (cursor.desde_id) params.set("desde_id", cursor.desde_id);

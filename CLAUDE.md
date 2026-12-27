@@ -33,7 +33,7 @@ login es la cuenta de NexoB2B.
 backend/src/
   index.ts          monta todas las rutas — el mapa del sistema
   config.ts         variables de entorno, con el porqué de cada default
-  migrations/       001..050, numeradas, se aplican al arrancar
+  migrations/       001..052, numeradas, se aplican al arrancar
   modules/          un archivo por área (ventas, stock, campañas, …)
   integrations/     nexob2b.ts y clubpay.ts: todo lo que sale por red
   middleware/       auth (JWT), api-key (NexoTienda), erp-key, error
@@ -79,6 +79,9 @@ Arrancan en `index.ts` y trabajan en segundo plano:
    el día del deploy. Campos y rutas nuevas sí; renombrar, cambiar el tipo o
    sacar algo que la app usa, no, hasta que la versión vieja deje de estar en
    uso. La web y el backend salen juntos; la app no.
+10. **La cantidad en stock cambia sólo por `lib/capas.ts`** (`moverStock`,
+   `dejarStockEn`). Un `UPDATE stock_items SET quantity` suelto deja las capas
+   de costo sin cuadrar y la ganancia mal, sin que nada falle.
 
 ## Antes de modificar algo
 

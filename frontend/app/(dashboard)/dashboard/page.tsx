@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, money } from "@/lib/api";
 import { printResumenVentas } from "@/lib/print";
+import { Desarmar, desdeSuperior, num, resumenDesarme, type Superior } from "@/components/Desarmar";
 
 /**
  * Lo que se vendió, cortado por día o por turno de caja.
@@ -28,7 +30,10 @@ interface Daily {
   topProducts: { name: string; quantity: number; revenue: number }[];
 }
 interface Turno { id: number; opened_at: string; closed_at: string | null }
-interface Alert { product_id: number; name: string; quantity: string; min_stock: string }
+interface Alert {
+  product_id: number; name: string; quantity: string; min_stock: string;
+  superior: Superior | null; equivalente: string; desarmar: boolean; comprar: boolean;
+}
 interface Receivables { total: number; customers: { id: number; name: string; balance: string }[] }
 
 const MEDIOS = [
@@ -58,9 +63,12 @@ export default function DashboardPage() {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [receivables, setReceivables] = useState<Receivables | null>(null);
   const [error, setError] = useState("");
+  const [desarmando, setDesarmando] = useState<Superior | null>(null);
+  const [aviso, setAviso] = useState("");
 
+  const cargarAlertas = () => api<Alert[]>("/api/stock/alerts").then(setAlerts).catch(console.error);
   useEffect(() => {
-    api<Alert[]>("/api/stock/alerts").then(setAlerts).catch(console.error);
+    cargarAlertas();
     api<Receivables>("/api/reports/receivables").then(setReceivables).catch(console.error);
     api<Turno[]>("/api/reports/turnos").then(setTurnos).catch(console.error);
   }, []);
@@ -104,6 +112,10 @@ export default function DashboardPage() {
 
   return (
     <div>
+      {desarmando && (
+        <Desarmar que={desdeSuperior(desarmando)} onCerrar={() => setDesarmando(null)}
+          onListo={(r) => { setDesarmando(null); setAviso(resumenDesarme(r)); cargarAlertas(); }} />
+      )}
       <h1>{titulo}</h1>
 
       <div className="toolbar">
@@ -186,6 +198,7 @@ export default function DashboardPage() {
 
         <div className="card">
           <h2>Alertas de stock bajo</h2>
+          {aviso && <p className="badge ok">{aviso}</p>}
           {alerts.length ? (
             <table>
               <thead>
@@ -194,7 +207,19 @@ export default function DashboardPage() {
               <tbody>
                 {alerts.map((a) => (
                   <tr key={a.product_id}>
-                    <td>{a.name}</td>
+                    <td>
+                      {a.name}
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginTop: 4 }}>
+                        {a.superior && (
+                          <button className="small secondary" onClick={() => setDesarmando(a.superior)}
+                            title={`Contando lo cerrado tenés ${num(a.equivalente)}`}>
+                            Desarmar {a.superior.nombre}
+                          </button>
+                        )}
+                        {/* Con cajas cerradas que alcanzan no hay nada que comprar */}
+                        {a.comprar && <Link href="/productos" style={{ fontSize: 12 }}>Comprar</Link>}
+                      </div>
+                    </td>
                     <td className="num"><span className="badge err">{Number(a.quantity)}</span></td>
                     <td className="num">{Number(a.min_stock)}</td>
                   </tr>

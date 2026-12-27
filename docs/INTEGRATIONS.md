@@ -82,6 +82,12 @@ el código.**
   repite fichas corta la corrida y deja el error en `sync_cursor.ultimo_error`,
   y cada corrida loguea fichas, distintas, páginas y `hay_mas` final.
 
+- **Formatos (CR-0005):** de `presentaciones` sale la escalera (`formatos`),
+  con `factor` solo; no se usan `unidades_nivel_anterior` ni `orden`. El EAN de
+  la ficha es el de la unidad: una caja sin `ean_propio` queda sin EAN.
+  *Pendiente de NexoB2B:* cambiar una presentación no mueve
+  `ficha_actualizada_at`, así que un factor corregido no llega.
+
 ### Stock compartido (sólo el híbrido)
 - **Dirección:** los dos sentidos
 - **Salida:** `PUT /api/v1/pos/stock` con delta negativo por cada venta de

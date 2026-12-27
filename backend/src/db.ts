@@ -10,6 +10,16 @@ pg.types.setTypeParser(20, (v) => Number(v));
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl });
 
+/**
+ * La auditoría tiene sus propias conexiones.
+ *
+ * Se llama después del COMMIT pero antes de soltar el cliente de la
+ * transacción. Con el mismo pool, diez operaciones a la vez se quedaban con las
+ * diez conexiones y cada una esperaba una más para auditar: el backend entero
+ * se trababa hasta reiniciarlo, sin un solo error en el log.
+ */
+const poolAuditoria = new pg.Pool({ connectionString: config.databaseUrl, max: 3 });
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const migrationsDir = path.resolve(__dirname, "..", "migrations");
 
@@ -57,7 +67,7 @@ export async function audit(
   entityId?: number,
   payload?: unknown
 ): Promise<void> {
-  await pool.query(
+  await poolAuditoria.query(
     `INSERT INTO audit_log (commerce_id, action, entity, entity_id, payload)
      VALUES ($1, $2, $3, $4, $5)`,
     [commerceId, action, entity ?? null, entityId ?? null, payload ? JSON.stringify(payload) : null]
@@ -67,7 +77,7 @@ export async function audit(
 // `npm run migrate` ejecuta este archivo directamente
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   runMigrations()
-    .then(() => pool.end())
+    .then(() => Promise.all([pool.end(), poolAuditoria.end()]))
     .catch((err) => {
       console.error(err);
       process.exit(1);

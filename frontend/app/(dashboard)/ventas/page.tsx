@@ -10,6 +10,7 @@ import { getDesktop } from "@/lib/desktop";
 import { encolarVenta, enviarCola, MEDIOS_SIN_CONEXION, type MedioSinConexion } from "@/lib/ventas-offline";
 import { leerCodigoBalanza, buscarPorPlu, BALANZA_DEFAULT, type BalanzaConfig } from "@/lib/balanza";
 import { Foto } from "@/lib/foto";
+import { Desarmar, desdeSuperior, num, resumenDesarme, type ParaDesarmar, type Superior } from "@/components/Desarmar";
 import { centavosAPesos, type ClubPayValidacion, type ClubPayOferta, type ClubPayElegido, type ClubPayCobro, type ClubPayCobroEstado } from "@/lib/clubpay";
 
 interface StockItem {
@@ -17,6 +18,9 @@ interface StockItem {
   pasillo_nombre: string | null; rubro_nombre: string | null; subrubro_nombre: string | null;
   image_url: string | null; quantity: string; sale_price: string | null;
   origen: string; plu: string | null; venta_por_peso: boolean;
+  /** El formato cerrado que se puede abrir para tener más de éste. */
+  superior?: Superior | null;
+  desarma_en?: { formato: string; inferior: string; contiene: number; inferiorEan: string | null; inferiorCantidad: number } | null;
 }
 interface Customer { id: number; name: string; balance: string }
 interface SaleLine {
@@ -86,6 +90,7 @@ export default function VentasPage() {
   useEffect(() => setEnApp(getDesktop() !== null), []);
   const sinConexionEnApp = !conexion && enApp;
   const [notice, setNotice] = useState("");
+  const [desarmando, setDesarmando] = useState<{ que: ParaDesarmar; cuantas: number } | null>(null);
   const [lastTicket, setLastTicket] = useState<{ id: number; ticketNumber: number; total: number; vuelto?: number | null } | null>(null);
   const [showCustomers, setShowCustomers] = useState(false);
   const [showActions, setShowActions] = useState(false);
@@ -251,7 +256,8 @@ export default function VentasPage() {
   // La grilla muestra lo que tiene stock, pero el lector busca en todo el
   // stock local: si el cajero tiene el producto en la mano, existe, aunque el
   // sistema lo tenga en cero.
-  const sellable = useMemo(() => items.filter((i) => Number(i.quantity) > 0), [items]);
+  // Sin sueltas pero con cajas cerradas también se vende: se abre una.
+  const sellable = useMemo(() => items.filter((i) => Number(i.quantity) > 0 || i.superior), [items]);
 
   // Taxonomía NexoB2B en cascada, derivada del stock del comercio.
   // Los productos sin taxonomía (cargas viejas) quedan bajo "Otros".
@@ -580,9 +586,22 @@ export default function VentasPage() {
     // 2. EAN común (buscado en todo el stock, con o sin existencias), o el
     //    único resultado que quedó a la vista
     const exact = items.find((i) => i.ean === term);
-    const target = exact ?? (visible.length === 1 ? visible[0] : null);
+    const cerrada = exact ? undefined
+      : items.find((i) => i.desarma_en?.inferiorEan === term && Number(i.quantity) >= 1);
+    const target = exact ?? (visible.length === 1 && !cerrada ? visible[0] : null);
     if (target) {
       addLine(target);
+      setQ("");
+    } else if (cerrada) {
+      // Nunca hubo sueltas de éste, pero hay una caja que las trae adentro
+      setDesarmando({
+        que: {
+          productId: cerrada.product_id, formato: cerrada.desarma_en!.formato, hay: Number(cerrada.quantity),
+          inferior: cerrada.desarma_en!.inferior, contiene: cerrada.desarma_en!.contiene,
+          inferiorHay: cerrada.desarma_en!.inferiorCantidad,
+        },
+        cuantas: 1,
+      });
       setQ("");
     } else if (/^\d{8,14}$/.test(term)) {
       setError(`El código ${term} no está en tu stock. Cargalo desde Productos → Agregar producto.`);
@@ -622,6 +641,23 @@ export default function VentasPage() {
       return;
     }
     applyBuffer(buffer + key);
+  }
+
+  /**
+   * Cuántas cajas habría que abrir para cubrir este renglón. null = alcanza, o
+   * no hay nada cerrado arriba. Es un aviso: la venta sale igual, y si nadie
+   * desarma el negativo queda a la vista en Productos.
+   */
+  function faltaDesarmar(l: SaleLine): { superior: Superior; cuantas: number; hay: number } | null {
+    const item = items.find((i) => i.product_id === l.productId);
+    if (!item?.superior) return null;
+    const pedido = lines.reduce((t, x) => (x.productId === l.productId ? t + x.quantity : t), 0);
+    const falta = pedido - Number(item.quantity);
+    if (falta <= 0) return null;
+    const { superior } = item;
+    // De un pallet se abre uno y después se ofrece la caja
+    const cuantas = superior.rinde === superior.contiene ? Math.ceil(falta / superior.contiene) : 1;
+    return { superior, cuantas: Math.min(cuantas, Math.floor(superior.cantidad)), hay: Number(item.quantity) };
   }
 
   function selectLine(id: number) {
@@ -878,6 +914,17 @@ export default function VentasPage() {
 
   return (
     <div className="pos-shell">
+      {desarmando && (
+        <Desarmar que={desarmando.que} sugerido={desarmando.cuantas}
+          onCerrar={() => { setDesarmando(null); searchRef.current?.focus(); }}
+          onListo={(r) => {
+            setDesarmando(null);
+            setNotice(resumenDesarme(r));
+            setTimeout(() => setNotice(""), 8000);
+            loadStock();
+            searchRef.current?.focus();
+          }} />
+      )}
       {/* ══ Panel izquierdo: ticket ══ */}
       <div className="ticket-panel">
         <div className="ticket-top">
@@ -923,7 +970,9 @@ export default function VentasPage() {
         )}
 
         <div className="ticket-lines">
-          {lines.map((l) => (
+          {lines.map((l) => {
+            const abrir = conexion ? faltaDesarmar(l) : null;
+            return (
             <div
               key={l.productId}
               className={`ticket-line ${selectedId === l.productId ? "selected" : ""}`}
@@ -938,8 +987,21 @@ export default function VentasPage() {
                 {" x "}{money(l.unitPrice)}{l.porPeso ? "/kg" : ""}
                 {l.unitPrice !== l.basePrice && <span className="badge warn" style={{ marginLeft: 6 }}>precio modificado</span>}
               </div>
+              {abrir && (
+                <div className="tl-detail">
+                  {abrir.hay > 0 ? `Sueltas hay ${num(abrir.hay)}. ` : "No quedan sueltas. "}
+                  <button type="button" className="small secondary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDesarmando({ que: desdeSuperior(abrir.superior), cuantas: abrir.cuantas });
+                    }}>
+                    ¿Desarmar {num(abrir.cuantas)} {abrir.superior.nombre}?
+                  </button>
+                </div>
+              )}
             </div>
-          ))}
+            );
+          })}
           {lines.length === 0 && (
             <p className="muted" style={{ padding: 16 }}>Escaneá un código o tocá un producto para empezar.</p>
           )}

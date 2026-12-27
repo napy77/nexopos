@@ -3,6 +3,8 @@ import { z } from "zod";
 import type { PoolClient } from "pg";
 import { pool, audit } from "../db.js";
 import { HttpError } from "../middleware/error.js";
+import { dejarStockEn } from "../lib/capas.js";
+import { normalizarProducto } from "./formatos.js";
 import { buscarCatalogoMaestro, absolutas, type B2BProductoMaestro } from "../integrations/nexob2b.js";
 
 /**
@@ -368,37 +370,27 @@ export async function aplicarPlan(client: PoolClient, commerceId: number, pasos:
       productId = Number(prod.id);
     }
 
-    // El FOR UPDATE es por el mostrador: una venta entre la lectura y la
-    // escritura no se puede perder (mismo cuidado que el PUT /stock del ERP).
-    const { rows: [antes] } = await client.query(
-      "SELECT quantity FROM stock_items WHERE commerce_id = $1 AND product_id = $2 FOR UPDATE",
-      [commerceId, productId]
-    );
-    const cantidadAntes = antes ? Number(antes.quantity) : 0;
-    const cantidadDespues = p.stock ?? cantidadAntes;
+    await normalizarProducto(client, productId!);
 
     await client.query(
       `INSERT INTO stock_items (commerce_id, product_id, quantity, cost, sale_price, min_stock,
                                 precio_manual, updated_at)
-       VALUES ($1, $2, $3, $4, $5, COALESCE($6, 0), $5::numeric IS NOT NULL, now())
+       VALUES ($1, $2, 0, $3, $4, COALESCE($5, 0), $4::numeric IS NOT NULL, now())
        ON CONFLICT (commerce_id, product_id) DO UPDATE SET
-         quantity = $3,
-         cost = COALESCE($4, stock_items.cost),
-         sale_price = COALESCE($5, stock_items.sale_price),
+         cost = COALESCE($3, stock_items.cost),
+         sale_price = COALESCE($4, stock_items.sale_price),
          -- Un precio que vino del archivo es del comerciante: la próxima
          -- corrida de márgenes lo respeta.
-         precio_manual = (stock_items.precio_manual OR $5::numeric IS NOT NULL),
-         min_stock = COALESCE($6, stock_items.min_stock),
+         precio_manual = (stock_items.precio_manual OR $4::numeric IS NOT NULL),
+         min_stock = COALESCE($5, stock_items.min_stock),
          updated_at = now()`,
-      [commerceId, productId, cantidadDespues, p.costo, p.precio, p.stockMinimo]
+      [commerceId, productId, p.costo, p.precio, p.stockMinimo]
     );
-    if (cantidadDespues !== cantidadAntes) {
-      await client.query(
-        `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-         VALUES ($1, $2, 'import', $3, $4)`,
-        [commerceId, productId, cantidadDespues - cantidadAntes,
-         origen === "api" ? "Alta masiva desde el ERP" : "Importación de CSV"]
-      );
+    if (p.stock !== null && p.stock !== undefined) {
+      await dejarStockEn(client, {
+        commerceId, productId: productId!, cantidad: p.stock, tipo: "import",
+        referencia: origen === "api" ? "Alta masiva desde el ERP" : "Importación de CSV",
+      });
     }
     aplicadas++;
   }

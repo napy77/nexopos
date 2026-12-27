@@ -76,6 +76,25 @@ el 7/12 la venta de un `declared` no lo restaba y el reembolso sí lo sumaba.
 
 `UNIQUE (commerce_id, product_id)`.
 
+`quantity` se cambia **sólo** por `lib/capas.ts`. Tiene que cumplirse siempre:
+la suma de `restante` en `stock_capas` es `max(quantity, 0)`.
+
+### `formatos` y la vista `escalera_formatos` (052)
+Las presentaciones de las fichas que tienen más de una, tal como las manda
+NexoB2B, con cuántas unidades trae cada una (`factor`). La vista agrega el
+**formato inferior**: el de mayor factor que divide exacto. Si dos formatos de
+la ficha tienen el mismo factor, ninguno sirve de destino.
+
+`reglas_desarme`: qué hacer al ingresar una compra (`automatico` o `manual`),
+por `producto`, `rubro` o `global`. Sin regla, se pregunta. La clave de
+`producto` es la presentación, no `products.id`.
+
+### `stock_capas` y `costo_historial` (052)
+Una capa por entrada: fecha, costo sin IVA y cuánto queda. Se consume primero lo
+que entró primero. Al desarmar, las unidades **heredan la fecha** de la caja.
+`costo` NULL es «no se sabe», nunca cero. `costo_historial` lo escriben triggers
+sobre `stock_items`: registra también lo que se cambie por SQL.
+
 ### `customers` y cuenta corriente
 `customers` lleva saldo, límite opcional (`NULL` = sin límite, el caso más
 común), pausa y el estado del vínculo con ClubPay.
@@ -95,6 +114,11 @@ venta cobrada sin conexión. `offline_id` lo inventa la caja y tiene índice
 único por comercio: es lo que hace que reenviar la misma venta devuelva la que
 ya existe. En estas ventas **`created_at` es la hora del cobro**, no la de
 registro, y la caja (`cash_session_id`) es la que estaba abierta al registrar.
+
+Desde la 052 cada línea guarda, al vender: `costo_total` (PEPS), `costo_ultimo`,
+`costo_estimado` (se vendió sin stock y se usó el último costo), `costo_detalle`
+(de qué capas salió, para devolverlas en el reembolso) e `iva`. `order_lines`
+lleva lo mismo desde que se acepta el pedido. En las ventas anteriores es NULL.
 
 ### `orders` / `order_lines`
 El pedido de la tienda. Estados: `recibido`, `aceptado`, `listo`, `en_camino`,
@@ -157,5 +181,5 @@ En Odoo mapea a una nota o a `user_id` si algún día hay usuarios.
 ## Tipos de movimiento de stock
 
 `purchase_reception`, `sale`, `manual_adjustment`, `return`, `erp`, `import`,
-`b2b`. Cada uno existe para que el comerciante pueda distinguir de dónde salió
+`b2b`, `desarme`. Cada uno existe para que el comerciante pueda distinguir de dónde salió
 un número cuando revisa por qué no cuadra.

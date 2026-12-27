@@ -1,8 +1,14 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { z } from "zod";
 import { pool, audit } from "../db.js";
 import { HttpError } from "../middleware/error.js";
-import { crearOrden, getOrdenes, cancelarOrden, getMayoristas, ordenCancelada } from "../integrations/nexob2b.js";
+import {
+  crearOrden, getOrdenes, cancelarOrden, getMayoristas, ordenCancelada, buscarCatalogoMaestro,
+} from "../integrations/nexob2b.js";
+import { moverStock } from "../lib/capas.js";
+import {
+  decisionSchema, desarmarAlIngresar, normalizarProducto, opcionesDesarme, type Desarme,
+} from "./formatos.js";
 import { b2bContext } from "./auth.js";
 
 export const purchasesRouter = Router();
@@ -252,36 +258,163 @@ purchasesRouter.post("/:id/cancel", async (req, res, next) => {
 });
 
 /**
+ * Averigua qué presentación es cada renglón que vino sin decirlo.
+ *
+ * Una orden hecha desde la web o la app de NexoB2B se importa con el nombre y
+ * el EAN, pero sin la presentación maestra. Sin ella no se sabe si son cajas o
+ * botellas, y al ingresarla se creaba un producto nuevo cada vez: de ahí salían
+ * los EAN repetidos. Se busca acá y no al importar porque el historial trae
+ * decenas de órdenes y la mayoría ya se recibió.
+ *
+ * Tiene que coincidir la presentación además del EAN, que es el mismo para la
+ * botella y la caja. Si no se puede saber, queda como estaba.
+ */
+async function identificarRenglones(req: Request, orderId: number): Promise<void> {
+  const { rows } = await pool.query(
+    `SELECT id, descripcion, meta FROM purchase_order_items
+      WHERE order_id = $1 AND presentacion_id IS NULL`,
+    [orderId]
+  );
+  if (rows.length === 0) return;
+  try {
+    const { token } = await b2bContext(req);
+    const igual = (a?: string | null, b?: string | null) =>
+      Boolean(a && b) && a!.trim().toLowerCase() === b!.trim().toLowerCase();
+    const uno = async (item: { id: number; descripcion: string | null; meta: Record<string, string | null> | null }) => {
+      const meta = item.meta ?? {};
+      const ficha = (item.descripcion ?? "").split(" — ")[0].trim();
+      if (!meta.ean && !ficha) return;
+      const encontrados = await buscarCatalogoMaestro(token, meta.ean ? { ean: meta.ean } : { q: ficha });
+      const candidatos = encontrados.flatMap((p) => (p.presentaciones ?? []).map((pres) => ({ p, pres })));
+      const porNombre = candidatos.filter(({ p, pres }) => igual(`${p.nombre} — ${pres.nombre}`, item.descripcion));
+      const porEan = candidatos.filter(({ p, pres }) =>
+        meta.ean && (pres.ean_propio === meta.ean || p.ean === meta.ean) && igual(pres.nombre, meta.presentacionNombre));
+      const elegido = porNombre.length === 1 ? porNombre[0] : porEan.length === 1 ? porEan[0] : null;
+      if (!elegido) return;
+      const { p, pres } = elegido;
+      await pool.query(
+        "UPDATE purchase_order_items SET presentacion_id = $2, meta = $3 WHERE id = $1",
+        [item.id, pres.id, JSON.stringify({
+          ...meta, productoNombre: p.nombre, presentacionNombre: pres.nombre, factor: Number(pres.factor) || 1,
+          descripcion: p.descripcion ?? null, marca: p.marca, imagenUrl: p.imagen_url,
+          pasilloId: p.pasillo_id, pasilloNombre: p.pasillo_nombre,
+          rubroId: p.rubro_id, rubroNombre: p.rubro_nombre,
+          subrubroId: p.subrubro_id, subrubroNombre: p.subrubro_nombre,
+        })]
+      );
+    };
+    // De a seis, igual que la importación: más es pegarle a su servidor.
+    for (let i = 0; i < rows.length; i += 6) await Promise.all(rows.slice(i, i + 6).map(uno));
+  } catch (err) {
+    // Que NexoB2B no conteste no puede frenar el ingreso de mercadería que ya
+    // está en el local: se sigue con lo que se sabe.
+    console.error(`[purchases] no se pudieron identificar los renglones de la orden ${orderId}:`, err);
+  }
+}
+
+/** La orden, si es de este comercio y todavía se puede ingresar. */
+function exigirIngresable(orden: { status: string; estado_b2b: string | null } | undefined): void {
+  if (!orden) throw new HttpError(404, "Orden no encontrada");
+  if (orden.status === "received") throw new HttpError(400, "La orden ya fue recibida");
+  // NexoB2B usa "cancelado" (la doc decía "cancelada"): se aceptan ambos
+  if (orden.status === "cancelled" || ordenCancelada(orden.estado_b2b))
+    throw new HttpError(400, "No se puede recibir una orden cancelada");
+}
+
+/**
+ * GET /api/purchases/:id/formatos — lo que se puede desarmar al ingresarla.
+ *
+ * `preguntar` dice si hace falta la pantalla: sólo cuando hay un renglón con
+ * formatos y sin regla. Con todo decidido de antes, se ingresa directo.
+ */
+purchasesRouter.get("/:id/formatos", async (req, res, next) => {
+  try {
+    const commerceId = req.auth.commerceId;
+    const { rows: [orden] } = await pool.query(
+      "SELECT id, status, estado_b2b FROM purchase_orders WHERE id = $1 AND commerce_id = $2",
+      [Number(req.params.id), commerceId]
+    );
+    exigirIngresable(orden);
+    await identificarRenglones(req, orden.id);
+    const { rows } = await pool.query(
+      `SELECT i.id, i.presentacion_id, i.descripcion, i.quantity,
+              COALESCE(i.meta->>'rubroNombre', p.rubro_nombre) AS rubro
+         FROM purchase_order_items i LEFT JOIN products p ON p.nexob2b_id = i.presentacion_id
+        WHERE i.order_id = $1 ORDER BY i.id`,
+      [orden.id]
+    );
+    const items = await opcionesDesarme(pool, commerceId, rows.map((i) => ({
+      id: i.id, presentacionId: i.presentacion_id, descripcion: i.descripcion ?? "",
+      cantidad: Number(i.quantity), rubro: i.rubro,
+    })));
+    res.json({ preguntar: items.some((i) => i.porRegla === null), items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const receiveSchema = z.object({ decisiones: z.array(decisionSchema).default([]) });
+
+/**
  * POST /api/purchases/:id/receive
  * Ingresa la mercadería al stock local. Crea (si hace falta) el producto
  * local a nivel presentación usando la meta guardada con la orden.
+ *
+ * `decisiones` es opcional: sin ella —la app instalada, o el que salteó la
+ * pantalla— cada renglón sigue su regla y, si no tiene, queda como se compró.
  */
 purchasesRouter.post("/:id/receive", async (req, res, next) => {
   const client = await pool.connect();
   try {
+    const { decisiones } = receiveSchema.parse(req.body ?? {});
     const commerceId = req.auth.commerceId;
+    const { rows: [suya] } = await pool.query(
+      "SELECT id FROM purchase_orders WHERE id = $1 AND commerce_id = $2", [Number(req.params.id), commerceId]
+    );
+    // Antes del BEGIN: habla con NexoB2B, y con la orden tomada no se sale a la red
+    if (suya) await identificarRenglones(req, suya.id);
+
     await client.query("BEGIN");
     const { rows: orders } = await client.query(
       `SELECT id, status, estado_b2b FROM purchase_orders
        WHERE id = $1 AND commerce_id = $2 FOR UPDATE`,
       [Number(req.params.id), commerceId]
     );
-    if (!orders[0]) throw new HttpError(404, "Orden no encontrada");
-    if (orders[0].status === "received") throw new HttpError(400, "La orden ya fue recibida");
-    // NexoB2B usa "cancelado" (la doc decía "cancelada"): se aceptan ambos
-    if (orders[0].status === "cancelled" || ordenCancelada(orders[0].estado_b2b))
-      throw new HttpError(400, "No se puede recibir una orden cancelada");
+    exigirIngresable(orders[0]);
 
     const { rows: items } = await client.query(
-      "SELECT id, presentacion_id, descripcion, quantity, unit_price, meta FROM purchase_order_items WHERE order_id = $1",
+      `SELECT id, presentacion_id, descripcion, quantity, unit_price, meta
+         FROM purchase_order_items WHERE order_id = $1 ORDER BY id`,
       [orders[0].id]
     );
+    const desarmes: Desarme[] = [];
     for (const item of items) {
       const meta = item.meta ?? {};
-      // Producto local por presentación (identidad: pmp_ de NexoB2B)
+      const nombre = item.descripcion ?? `${meta.productoNombre ?? "Producto"} — ${meta.presentacionNombre ?? ""}`;
+      if (item.presentacion_id) {
+        // Si una compra vieja lo había creado sin identificar, es éste: se le
+        // pone el id en vez de crear otro al lado.
+        await client.query(
+          `UPDATE products SET nexob2b_id = $1
+            WHERE id = (SELECT MIN(id) FROM products
+                         WHERE nexob2b_id IS NULL AND origen = 'nexob2b' AND commerce_id IS NULL AND name = $2)
+              AND NOT EXISTS (SELECT 1 FROM products WHERE nexob2b_id = $1)`,
+          [item.presentacion_id, nombre]
+        );
+      }
+      // Sin identificar, el que ya se llame igual (o tenga el mismo EAN en la
+      // misma presentación): ON CONFLICT no choca con un NULL.
+      const { rows: [conocido] } = item.presentacion_id ? { rows: [] } : await client.query(
+        `SELECT id, rubro_nombre, nexob2b_id FROM products
+          WHERE origen = 'nexob2b' AND commerce_id IS NULL
+            AND (name = $1 OR (ean = $2::text AND lower(unit) = lower($3::text)))
+          ORDER BY (name = $1) DESC, (nexob2b_id IS NOT NULL) DESC, id LIMIT 1`,
+        [nombre, meta.ean ?? null, meta.presentacionNombre ?? null]
+      );
+      // Producto local por presentación maestra de NexoB2B
       const {
         rows: [product],
-      } = await client.query(
+      } = conocido ? { rows: [conocido] } : await client.query(
         `INSERT INTO products (nexob2b_id, ean, name, brand, category, unit, image_url, alicuota_iva, factor,
                                pasillo_id, pasillo_nombre, rubro_id, rubro_nombre, subrubro_id, subrubro_nombre,
                                descripcion, synced_at)
@@ -300,11 +433,11 @@ purchasesRouter.post("/:id/receive", async (req, res, next) => {
            subrubro_nombre = COALESCE(EXCLUDED.subrubro_nombre, products.subrubro_nombre),
            descripcion = COALESCE(EXCLUDED.descripcion, products.descripcion),
            synced_at = now()
-         RETURNING id`,
+         RETURNING id, rubro_nombre, nexob2b_id`,
         [
           item.presentacion_id,
           meta.ean ?? null,
-          item.descripcion ?? `${meta.productoNombre ?? "Producto"} — ${meta.presentacionNombre ?? ""}`,
+          nombre,
           meta.marca ?? null,
           meta.rubroNombre ?? null,
           meta.presentacionNombre ?? "unidad",
@@ -321,27 +454,33 @@ purchasesRouter.post("/:id/receive", async (req, res, next) => {
         ]
       );
       await client.query("UPDATE purchase_order_items SET product_id = $1 WHERE id = $2", [product.id, item.id]);
+      await normalizarProducto(client, product.id);
       await client.query(
         `INSERT INTO stock_items (commerce_id, product_id, quantity, cost, updated_at)
-         VALUES ($1, $2, $3, $4, now())
+         VALUES ($1, $2, 0, $3, now())
+         -- costo_at aunque el número no cambie: comprarlo hoy al mismo precio
+         -- confirma que ése es el costo de hoy.
          ON CONFLICT (commerce_id, product_id) DO UPDATE SET
-           quantity = stock_items.quantity + EXCLUDED.quantity,
-           cost = EXCLUDED.cost, updated_at = now()`,
-        [commerceId, product.id, item.quantity, item.unit_price]
+           cost = EXCLUDED.cost, costo_at = now(), updated_at = now()`,
+        [commerceId, product.id, item.unit_price]
       );
-      await client.query(
-        `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-         VALUES ($1, $2, 'purchase_reception', $3, $4)`,
-        [commerceId, product.id, item.quantity, `PO-${orders[0].id}`]
-      );
+      await moverStock(client, {
+        commerceId, productId: product.id, delta: Number(item.quantity), costo: Number(item.unit_price),
+        tipo: "purchase_reception", referencia: `PO-${orders[0].id}`,
+      });
+      desarmes.push(...await desarmarAlIngresar(client, {
+        commerceId, productId: product.id, presentacionId: product.nexob2b_id,
+        cantidad: Number(item.quantity), rubro: meta.rubroNombre ?? product.rubro_nombre,
+        decision: decisiones.find((d) => d.itemId === item.id), motivo: `PO-${orders[0].id}`,
+      }));
     }
     await client.query(
       "UPDATE purchase_orders SET status = 'received', received_at = now() WHERE id = $1",
       [orders[0].id]
     );
     await client.query("COMMIT");
-    await audit(commerceId, "po.receive", "purchase_orders", orders[0].id);
-    res.json({ ok: true, itemsReceived: items.length });
+    await audit(commerceId, "po.receive", "purchase_orders", orders[0].id, { decisiones, desarmes });
+    res.json({ ok: true, itemsReceived: items.length, desarmes });
   } catch (err) {
     await client.query("ROLLBACK");
     next(err);

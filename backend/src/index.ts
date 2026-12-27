@@ -32,6 +32,7 @@ import { cuentasRouter } from "./modules/v1-cuentas.js";
 import { pedidosPosRouter } from "./modules/pedidos.js";
 import { erpRouter } from "./modules/erp.js";
 import { margenesRouter } from "./modules/margenes.js";
+import { formatosRouter } from "./modules/formatos.js";
 import { campanasRouter, campanasV1Router } from "./modules/campanas.js";
 import { iniciarOutbox } from "./modules/clubpay-outbox.js";
 import { iniciarWebhooks } from "./modules/webhooks.js";
@@ -69,6 +70,7 @@ app.use("/api/mayoristas", requireAuth, mayoristasRouter);
 app.use("/api/purchases", requireAuth, purchasesRouter);
 app.use("/api/stock", requireAuth, stockRouter);
 app.use("/api/margenes", requireAuth, margenesRouter);
+app.use("/api/formatos", requireAuth, formatosRouter);
 app.use("/api/campanas", requireAuth, campanasRouter);
 app.use("/api/sales", requireAuth, salesRouter);
 // El ticket que abre el cliente desde WhatsApp o el QR: sin sesión, lo

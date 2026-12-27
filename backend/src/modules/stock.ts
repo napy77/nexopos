@@ -3,6 +3,8 @@ import { z } from "zod";
 import { pool, audit } from "../db.js";
 import { HttpError } from "../middleware/error.js";
 import { catalogoPropio, isMockMode } from "../integrations/nexob2b.js";
+import { moverStock } from "../lib/capas.js";
+import { desarmar, normalizarProducto, FORMATO_SUPERIOR } from "./formatos.js";
 
 export const stockRouter = Router();
 
@@ -40,8 +42,20 @@ stockRouter.get("/", async (req, res, next) => {
               p.subrubro_id, p.subrubro_nombre,
               p.origen, p.plu, p.venta_por_peso,
               s.quantity, s.cost, s.sale_price, s.min_stock, s.updated_at,
-              (s.quantity <= s.min_stock) AS low_stock
+              (s.quantity <= s.min_stock) AS low_stock,
+              -- En qué se desarma (null = no se puede) y el EAN de lo que sale:
+              -- el lector lee una botella y capaz sólo hay cajas cerradas.
+              CASE WHEN e.inferior_id IS NOT NULL THEN json_build_object(
+                'formato', e.nombre, 'inferior', e.inferior_nombre, 'contiene', e.contiene,
+                'inferiorEan', e.inferior_ean,
+                'inferiorCantidad', COALESCE((
+                  SELECT si.quantity FROM products pi JOIN stock_items si ON si.product_id = pi.id
+                   WHERE pi.nexob2b_id = e.inferior_id AND si.commerce_id = s.commerce_id), 0)
+              ) END AS desarma_en,
+              sup.superior
        FROM stock_items s JOIN products p ON p.id = s.product_id
+       LEFT JOIN escalera_formatos e ON e.presentacion_id = p.nexob2b_id
+       ${FORMATO_SUPERIOR}
        WHERE ${where}
        ORDER BY p.name LIMIT 500`,
       params
@@ -154,13 +168,15 @@ stockRouter.post("/importar-propios", async (req, res, next) => {
          l.pasilloId, l.rubroId, l.subrubroId]
       );
 
+      await normalizarProducto(client, prod.id);
+
       // La cantidad y el precio de venta solo se escriben al dar de alta la
       // línea: en una reimportación son del comerciante y no se tocan. El
       // costo sí se refresca, porque es suyo de los dos lados.
       const { rows: [fila] } = await client.query(
         `INSERT INTO stock_items (commerce_id, product_id, quantity, cost, sale_price,
                                  b2b_propio, updated_at)
-         VALUES ($1, $2, $3, $4, NULL, true, now())
+         VALUES ($1, $2, 0, $3, NULL, true, now())
          ON CONFLICT (commerce_id, product_id) DO UPDATE SET
            cost = COALESCE(EXCLUDED.cost, stock_items.cost),
            -- Marca que esta línea es del catálogo propio: es la que habilita a
@@ -169,18 +185,17 @@ stockRouter.post("/importar-propios", async (req, res, next) => {
            b2b_propio = true,
            updated_at = now()
          RETURNING (xmax = 0) AS nueva`,
-        [commerceId, prod.id, l.stock ?? 0, l.costo]
+        [commerceId, prod.id, l.costo]
       );
       if (fila.nueva) {
         importados++;
         // Que quede el asiento: dentro de un mes, cuando el número no cuadre,
         // la pregunta va a ser de dónde salieron esas unidades.
         if (l.stock) {
-          await client.query(
-            `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-             VALUES ($1, $2, 'import', $3, 'Importación de catálogo propio (NexoB2B)')`,
-            [commerceId, prod.id, l.stock]
-          );
+          await moverStock(client, {
+            commerceId, productId: prod.id, delta: l.stock,
+            tipo: "import", referencia: "Importación de catálogo propio (NexoB2B)",
+          });
         }
       } else yaEstaban++;
     }
@@ -257,27 +272,27 @@ stockRouter.post("/adjust", async (req, res, next) => {
     } = await client.query(
       `INSERT INTO stock_items (commerce_id, product_id, quantity, cost, sale_price,
                                 min_stock, precio_manual, updated_at)
-       VALUES ($1, $2, GREATEST($3, 0), $4, $5, COALESCE($6, 0), $5::numeric IS NOT NULL, now())
+       VALUES ($1, $2, 0, $3, $4, COALESCE($5, 0), $4::numeric IS NOT NULL, now())
        ON CONFLICT (commerce_id, product_id) DO UPDATE SET
-         quantity = GREATEST(stock_items.quantity + $3, 0),
-         cost = COALESCE($4, stock_items.cost),
-         sale_price = COALESCE($5, stock_items.sale_price),
-         precio_manual = (stock_items.precio_manual OR $5::numeric IS NOT NULL),
-         min_stock = COALESCE($6, stock_items.min_stock),
+         cost = COALESCE($3, stock_items.cost),
+         sale_price = COALESCE($4, stock_items.sale_price),
+         precio_manual = (stock_items.precio_manual OR $4::numeric IS NOT NULL),
+         min_stock = COALESCE($5, stock_items.min_stock),
          updated_at = now()
        RETURNING id, quantity`,
-      [commerceId, body.productId, body.quantityDelta, body.cost ?? null, body.salePrice ?? null, body.minStock ?? null]
+      [commerceId, body.productId, body.cost ?? null, body.salePrice ?? null, body.minStock ?? null]
     );
-    if (body.quantityDelta !== 0) {
-      await client.query(
-        `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-         VALUES ($1, $2, 'manual_adjustment', $3, $4)`,
-        [commerceId, body.productId, body.quantityDelta, body.reason]
-      );
-    }
+    // Un ajuste a mano nunca deja el stock en negativo. El movimiento lleva lo
+    // que cambió de verdad: sacar 10 donde había 3 son 3.
+    const antes = Number(item.quantity);
+    const queda = body.quantityDelta === 0 ? antes : Math.max(antes + body.quantityDelta, 0);
+    const { despues } = await moverStock(client, {
+      commerceId, productId: body.productId, delta: queda - antes,
+      tipo: "manual_adjustment", referencia: body.reason,
+    });
     await client.query("COMMIT");
     await audit(commerceId, "stock.adjust", "stock_items", item.id, body);
-    res.json({ ok: true, quantity: Number(item.quantity) });
+    res.json({ ok: true, quantity: despues });
   } catch (err) {
     await client.query("ROLLBACK");
     next(err);
@@ -373,26 +388,23 @@ stockRouter.post("/add-from-catalog", async (req, res, next) => {
         JSON.stringify(body.meta.imagenes ?? []),
       ]
     );
+    await normalizarProducto(client, product.id);
     await client.query(
       `INSERT INTO stock_items (commerce_id, product_id, quantity, cost, sale_price,
                                 min_stock, precio_manual, updated_at)
-       VALUES ($1, $2, $3, $4, $5, COALESCE($6, 0), $5::numeric IS NOT NULL, now())
+       VALUES ($1, $2, 0, $3, $4, COALESCE($5, 0), $4::numeric IS NOT NULL, now())
        ON CONFLICT (commerce_id, product_id) DO UPDATE SET
-         quantity = stock_items.quantity + EXCLUDED.quantity,
-         cost = COALESCE($4, stock_items.cost),
-         sale_price = COALESCE($5, stock_items.sale_price),
-         precio_manual = (stock_items.precio_manual OR $5::numeric IS NOT NULL),
-         min_stock = COALESCE($6, stock_items.min_stock),
+         cost = COALESCE($3, stock_items.cost),
+         sale_price = COALESCE($4, stock_items.sale_price),
+         precio_manual = (stock_items.precio_manual OR $4::numeric IS NOT NULL),
+         min_stock = COALESCE($5, stock_items.min_stock),
          updated_at = now()`,
-      [commerceId, product.id, body.quantity, body.cost ?? null, body.salePrice ?? null, body.minStock ?? null]
+      [commerceId, product.id, body.cost ?? null, body.salePrice ?? null, body.minStock ?? null]
     );
-    if (body.quantity > 0) {
-      await client.query(
-        `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-         VALUES ($1, $2, 'manual_adjustment', $3, 'Carga inicial de stock')`,
-        [commerceId, product.id, body.quantity]
-      );
-    }
+    await moverStock(client, {
+      commerceId, productId: product.id, delta: body.quantity,
+      tipo: "manual_adjustment", referencia: "Carga inicial de stock",
+    });
     await client.query("COMMIT");
     await audit(commerceId, "stock.add_from_catalog", "products", product.id, { presentacionId: body.presentacionId });
     res.status(201).json({ ok: true, productId: product.id });
@@ -498,16 +510,13 @@ stockRouter.post("/producto-propio", async (req, res, next) => {
       // reales—, así que se puede dar vuelta desde /api/disponibilidad.
       `INSERT INTO stock_items (commerce_id, product_id, quantity, cost, sale_price,
                                 min_stock, availability_policy, precio_manual, updated_at)
-       VALUES ($1, $2, $3, $4, $5, COALESCE($6, 0), 'declared', true, now())`,
-      [commerceId, product.id, body.quantity, body.cost ?? null, body.salePrice, body.minStock ?? null]
+       VALUES ($1, $2, 0, $3, $4, COALESCE($5, 0), 'declared', true, now())`,
+      [commerceId, product.id, body.cost ?? null, body.salePrice, body.minStock ?? null]
     );
-    if (body.quantity > 0) {
-      await client.query(
-        `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-         VALUES ($1, $2, 'manual_adjustment', $3, 'Alta de producto propio')`,
-        [commerceId, product.id, body.quantity]
-      );
-    }
+    await moverStock(client, {
+      commerceId, productId: product.id, delta: body.quantity,
+      tipo: "manual_adjustment", referencia: "Alta de producto propio",
+    });
 
     await client.query("COMMIT");
     await audit(commerceId, "product.create_own", "products", product.id, { nombre: body.nombre, plu });
@@ -643,17 +652,78 @@ stockRouter.get("/movements", async (req, res, next) => {
   }
 });
 
-/** GET /api/stock/alerts — productos con stock por debajo del mínimo */
+/**
+ * GET /api/stock/alerts — productos con stock por debajo del mínimo
+ *
+ * Antes de mandar a comprar se mira si hay mercadería cerrada más arriba: con
+ * cero botellas y siete cajas no falta nada, hay que abrir una. `equivalente`
+ * es todo lo que hay, contado en este formato. Suma sólo hacia arriba, porque
+ * las botellas sueltas no se pueden volver a encajonar.
+ */
 stockRouter.get("/alerts", async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT s.product_id, p.name, p.ean, s.quantity, s.min_stock
+      `SELECT s.product_id, p.name, p.ean, s.quantity, s.min_stock, sup.superior,
+              eq.equivalente, sup.superior IS NOT NULL AS desarmar,
+              eq.equivalente <= s.min_stock AS comprar
        FROM stock_items s JOIN products p ON p.id = s.product_id
+       ${FORMATO_SUPERIOR}
+       CROSS JOIN LATERAL (
+         SELECT ROUND(s.quantity + COALESCE(SUM(ss.quantity * f.factor / yo.factor), 0), 3) AS equivalente
+           FROM formatos yo
+           JOIN formatos f ON f.ficha_id = yo.ficha_id AND f.factor > yo.factor
+           JOIN products sp ON sp.nexob2b_id = f.presentacion_id
+           JOIN stock_items ss ON ss.product_id = sp.id AND ss.commerce_id = s.commerce_id AND ss.quantity > 0
+          WHERE yo.presentacion_id = p.nexob2b_id
+       ) eq
        WHERE s.commerce_id = $1 AND s.min_stock > 0 AND s.quantity <= s.min_stock
        ORDER BY (s.min_stock - s.quantity) DESC`,
       [req.auth.commerceId]
     );
     res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
+const desarmarSchema = z.object({ cantidad: z.coerce.number().int().min(1).default(1) });
+
+/** POST /api/stock/:productId/desarmar — abre N y suma lo que contienen */
+stockRouter.post("/:productId/desarmar", async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const { cantidad } = desarmarSchema.parse(req.body ?? {});
+    const commerceId = req.auth.commerceId;
+    const productId = Number(req.params.productId);
+    await client.query("BEGIN");
+    const hecho = await desarmar(client, { commerceId, productId, cantidad });
+    await client.query("COMMIT");
+    await audit(commerceId, "stock.desarmar", "products", productId, { cantidad, ...hecho });
+    res.json({ ok: true, ...hecho });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
+/**
+ * GET /api/stock/:productId/costos — de dónde sale el costo de lo que hay, y
+ * cómo fueron cambiando el costo y el precio.
+ */
+stockRouter.get("/:productId/costos", async (req, res, next) => {
+  try {
+    const v = [req.auth.commerceId, Number(req.params.productId)];
+    const [capas, historial] = await Promise.all([
+      pool.query(
+        `SELECT entrada_at, restante, costo, referencia FROM stock_capas
+          WHERE commerce_id = $1 AND product_id = $2 AND restante > 0 ORDER BY entrada_at, id`, v),
+      pool.query(
+        `SELECT costo, costo_anterior, precio, precio_anterior, created_at FROM costo_historial
+          WHERE commerce_id = $1 AND product_id = $2 ORDER BY created_at DESC, id DESC LIMIT 50`, v),
+    ]);
+    res.json({ capas: capas.rows, historial: historial.rows });
   } catch (err) {
     next(err);
   }

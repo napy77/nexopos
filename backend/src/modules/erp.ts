@@ -1,6 +1,8 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
+import type { PoolClient } from "pg";
 import { z } from "zod";
 import { pool, audit } from "../db.js";
+import { moverStock, dejarStockEn } from "../lib/capas.js";
 import { HttpError } from "../middleware/error.js";
 import { requiereClaveErp } from "../middleware/erp-key.js";
 import { aceptarPedido, avanzarPedido, cancelarPedido, cancelarSchema, type Quien } from "./pedidos.js";
@@ -75,10 +77,13 @@ const referenciaSchema = z.object({
 }).refine((r) => r.id || r.ean || r.sku, "Cada línea necesita id, ean o sku");
 
 async function resolver(
+  // La conexión de la transacción: pedir otra al pool teniendo ésta tomada
+  // traba todo cuando varias llegan juntas.
+  db: Pick<PoolClient, "query">,
   commerceId: number,
   ref: { id?: string; ean?: string; sku?: string }
 ): Promise<number | null> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `SELECT s.product_id FROM stock_items s JOIN products p ON p.id = s.product_id
       WHERE s.commerce_id = $1
         AND ( ($2::bigint IS NOT NULL AND p.id = $2)
@@ -168,7 +173,7 @@ erpRouter.put("/precios", async (req, res, next) => {
     let aplicados = 0;
     const noEncontrados: unknown[] = [];
     for (const l of precios) {
-      const productId = await resolver(commerceId, l);
+      const productId = await resolver(client, commerceId, l);
       if (!productId) { noEncontrados.push({ id: l.id, ean: l.ean, sku: l.sku }); continue; }
       await client.query(
         // Marcado como manual: el ERP es la autoridad sobre ese precio y una
@@ -223,36 +228,15 @@ erpRouter.put("/stock", async (req, res, next) => {
     let aplicados = 0;
     const noEncontrados: unknown[] = [];
     for (const l of stock) {
-      const productId = await resolver(commerceId, l);
+      const productId = await resolver(client, commerceId, l);
       if (!productId) { noEncontrados.push({ id: l.id, ean: l.ean, sku: l.sku }); continue; }
 
-      /*
-       * Se lee antes de escribir porque en el movimiento va lo que CAMBIÓ, no
-       * lo que quedó: con `absoluto`, el ERP manda "dejalo en 12" y eso no es
-       * un movimiento de 12 —si había 9, se movieron 3—. Registrar el número
-       * final haría que la suma de los movimientos no dé el stock, y esa suma
-       * es justo lo que alguien hace cuando un número no cuadra.
-       *
-       * El FOR UPDATE es para que una venta del mostrador en el medio no se
-       * pierda entre la lectura y la escritura.
-       */
-      const { rows: [previo] } = await client.query(
-        "SELECT quantity FROM stock_items WHERE commerce_id = $1 AND product_id = $2 FOR UPDATE",
-        [commerceId, productId]
-      );
-      const antes = Number(previo.quantity);
-      const despues = modo === "absoluto" ? l.cantidad : antes + l.cantidad;
-
-      await client.query(
-        `UPDATE stock_items SET quantity = $3, updated_at = now()
-          WHERE commerce_id = $1 AND product_id = $2`,
-        [commerceId, productId, despues]
-      );
-      await client.query(
-        `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-         VALUES ($1, $2, 'erp', $3, $4)`,
-        [commerceId, productId, despues - antes, `ERP ${modo}`]
-      );
+      // En el movimiento va lo que CAMBIÓ, no lo que quedó: con `absoluto`, el
+      // ERP manda "dejalo en 12" y eso no es un movimiento de 12 —si había 9,
+      // se movieron 3—. La suma de los movimientos tiene que dar el stock.
+      const paso = { commerceId, productId, tipo: "erp" as const, referencia: `ERP ${modo}` };
+      if (modo === "absoluto") await dejarStockEn(client, { ...paso, cantidad: l.cantidad });
+      else await moverStock(client, { ...paso, delta: l.cantidad });
       aplicados++;
     }
     await client.query("COMMIT");

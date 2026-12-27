@@ -1,4 +1,4 @@
-# Estado del proyecto — 23 de noviembre de 2026
+# Estado del proyecto — 27 de diciembre de 2026
 
 Documento corto a propósito: se lee al empezar cada tarea. **Mantenerlo al día
 es parte de terminar un cambio.**
@@ -7,7 +7,7 @@ es parte de terminar un cambio.**
 
 ## En producción
 
-`https://nexopos.app` · último commit desplegado: **`1b0b03f`** (visto en `/health` el 23/11)
+`https://nexopos.app` · último commit desplegado: **`e02a9d1`** (visto en `/health` el 27/12)
 (verificable en `GET /health`, que devuelve el commit y cuándo arrancó).
 
 Comercios reales en uso conocidos: **Jure Hnos** y **Supermercado Delfín**
@@ -78,6 +78,8 @@ documento de refuerzo. Avisa en el alta y lista los sospechosos. **No fusiona.**
 | **Teléfono y correo de quien entra con sesión en la tienda** | Pedido de NexoTienda del 23/11; el correo lo sumó German el mismo día, pensando en mandar después tickets y avisos de estado por mail. **Hecho (sin desplegar):** `phone` y `email` en `GET /v1/cuentas/:accountId` (los de la ficha, o `null`); `contact.email` opcional en `POST /v1/orders`, que queda en el pedido (`orders.contact_email`, migración 051) aunque sea anónimo; la ficha vacía se completa con el teléfono y el correo del primer pedido con `accountId` y nunca se pisa uno existente. Un correo sin forma de correo se descarta sin frenar el pedido. El canje ya acepta `phone` y `email` de ClubPay con la misma regla. El ERP ve el correo en `contacto.email`. **Todavía no se manda ningún correo.** Probado en local también el correo (mayúsculas, no pisa, mal escrito, anónimo, canje). **NexoTienda ya lo hizo (23/11, `PARA-NEXOPOS_de-NEXOTIENDA_correo-en-pedidos.md`):** campo opcional en el carrito, precargado con `email`, validado con la misma forma y mandado en `contact.email` tal como se escribió; probado de su lado, contra nuestra API no (espera el deploy). **Ojo:** los pedidos a la libreta no traen `contact`, así que su correo es el de la ficha. **Compromiso:** avisarle a NexoTienda antes de empezar a mandar correos (el carrito dice «para que {comercio} pueda mandarte el ticket…»; si el comercio puede apagarlo, cambian el texto). **Falta:** que ClubPay mande celular y correo en el canje. Probado en local (ficha con, sin y en blanco; segundo pedido con otro número; pedido anónimo; canje nuevo con el mock). **Falta:** que ClubPay mande el celular en `/pos/tienda/sessions` (`PEDIDO-TELEFONO-EN-CANJE-A-CLUBPAY.md`). Respuesta en `RESPUESTA-TELEFONO-CON-SESION-A-NEXOTIENDA.md`. | ClubPay |
 | **Resúmenes en la tienda** | Esperando la decisión de German. Recomendación escrita: que **no** vayan (ver `RESPUESTA-3-LIBRETA-A-NEXOTIENDA.md`). | German |
 
+| **Formatos, desarme y costos (CR-0005)** | **Hecho el 27/12, sin desplegar.** Escalera de formatos desde las fichas; desarmar en Productos, en la alerta y en el mostrador; pregunta al ingresar una compra, con reglas por producto, rubro o general; capas de costo PEPS; costo fijo en cada línea vendida; pantalla Ganancia; productos repetidos unidos y cajas sin el EAN de la unidad. Probado en local por API y en el navegador, con el catálogo simulado. **Falta:** que NexoB2B avise los cambios de formato y corrija factores (el Malbec Las Perdices tiene caja y botella en 1), las pantallas en la app móvil, y verlo con datos reales. Respuesta en `RESPUESTA-CR-0005-FORMATOS-A-NEXO-ECOSYSTEM.md`. | NexoB2B, German |
+
 ## Pendiente, sin empezar
 
 - Cobro online de pedidos: ver "Cobro con Mercado Pago" arriba.
@@ -109,6 +111,9 @@ documento de refuerzo. Avisa en el alta y lista los sospechosos. **No fusiona.**
 - **200 productos con `nexob2b_id` `mock…` en el catálogo global de
   producción**, sin comercio. Restos de algún arranque en modo demo contra esta
   base. Sin tocar.
+- **Una venta con ClubPay o Mercado Pago pide otra conexión dentro de la
+  transacción** (`clubpayKey(req)`): con diez a la vez el backend se puede
+  trabar. En `audit()`, que lo hacía siempre, ya está corregido (DEC-026).
 - **No hay tests automatizados.** La verificación es manual contra la base y la
   API. Es la deuda más grande del proyecto.
 
@@ -136,10 +141,11 @@ documento de refuerzo. Avisa en el alta y lista los sospechosos. **No fusiona.**
 
 ## Migraciones
 
-**51 en el repo, 50 en producción** (la 049 y la 050 entraron con `1b0b03f`,
-que es lo desplegado; deducido del commit, no mirado en la base). Corren solas
-al arrancar el backend. `051_email_del_pedido.sql` (`orders.contact_email`) se
-aplica con el próximo deploy. Si `045_cuenta_clubpay_unica.sql` encuentra cuentas de ClubPay
+**52 en el repo, 51 en producción** (deducido del commit desplegado, no mirado
+en la base). Corren solas al arrancar el backend.
+`052_formatos_y_capas_de_costo.sql` se aplica con el próximo deploy: une
+productos repetidos (copia en `respaldo_052_*`, la cantidad sale en el log) y
+hace releer el catálogo entero, unas 145 páginas. Si `045_cuenta_clubpay_unica.sql` encuentra cuentas de ClubPay
 repetidas no crea el índice y lo avisa en el log del arranque.
 
 ## Desarrollo local

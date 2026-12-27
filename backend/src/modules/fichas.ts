@@ -1,6 +1,8 @@
 import { pool } from "../db.js";
 import { config } from "../config.js";
-import { fichasModificadas, isMockMode, type B2BFicha, type CursorFichas } from "../integrations/nexob2b.js";
+import {
+  fichasModificadas, isMockMode, type B2BFicha, type B2BPresentacionMaestra, type CursorFichas,
+} from "../integrations/nexob2b.js";
 
 /**
  * Las correcciones del catálogo maestro.
@@ -31,6 +33,41 @@ const CADA = 3600_000;
 const nombreDeLinea = (ficha: B2BFicha, presentacion: string): string =>
   `${ficha.nombre} — ${presentacion}`;
 
+/** El código de este formato. null = no tiene uno propio (ver normalizarProducto). */
+const eanDeFormato = (ficha: B2BFicha, pres: B2BPresentacionMaestra): string | null =>
+  pres.ean_propio ?? ((ficha.presentaciones ?? []).length === 1 || Number(pres.factor) === 1 ? ficha.ean : null);
+
+/**
+ * Guarda la escalera de formatos de una página de fichas.
+ *
+ * Se borra y se escribe entera por ficha: si NexoB2B sacó una presentación o
+ * dejó la ficha con una sola, no puede quedar un escalón viejo que alguien use
+ * para desarmar. Todo junto, para que nadie vea la ficha a medio escribir.
+ */
+async function guardarFormatos(fichas: B2BFicha[]): Promise<void> {
+  const filas = fichas.flatMap((f) => {
+    const pres = (f.presentaciones ?? []).filter((p) => p.id && Number(p.factor) > 0);
+    return pres.length < 2 ? [] : pres.map((p) => ({
+      presentacion_id: p.id, ficha_id: f.id, ficha_nombre: f.nombre,
+      nombre: p.nombre, factor: Number(p.factor), ean: eanDeFormato(f, p),
+    }));
+  });
+  await pool.query(
+    `WITH fuera AS (
+       DELETE FROM formatos WHERE ficha_id = ANY($1::text[])
+          AND presentacion_id <> ALL (SELECT x.presentacion_id FROM jsonb_to_recordset($2::jsonb) AS x(presentacion_id text))
+     )
+     INSERT INTO formatos (presentacion_id, ficha_id, ficha_nombre, nombre, factor, ean)
+     SELECT presentacion_id, ficha_id, ficha_nombre, nombre, factor, ean
+       FROM jsonb_to_recordset($2::jsonb) AS x(presentacion_id text, ficha_id text, ficha_nombre text,
+                                               nombre text, factor numeric, ean text)
+     ON CONFLICT (presentacion_id) DO UPDATE SET
+       ficha_id = EXCLUDED.ficha_id, ficha_nombre = EXCLUDED.ficha_nombre, nombre = EXCLUDED.nombre,
+       factor = EXCLUDED.factor, ean = EXCLUDED.ean, actualizado_at = now()`,
+    [fichas.map((f) => f.id), JSON.stringify(filas)]
+  );
+}
+
 /**
  * Aplica una ficha a las líneas locales que le correspondan.
  *
@@ -46,12 +83,18 @@ const nombreDeLinea = (ficha: B2BFicha, presentacion: string): string =>
  */
 async function aplicarFicha(ficha: B2BFicha): Promise<number> {
   let tocadas = 0;
+  const varias = (ficha.presentaciones ?? []).length > 1;
   for (const pres of ficha.presentaciones ?? []) {
     if (!pres.id) continue;
     const { rowCount } = await pool.query(
       `UPDATE products SET
          name = $2,
-         ean = COALESCE($3, ean),
+         ficha_id = $15,
+         factor = $16,
+         -- El EAN de la ficha es el de la unidad. A la caja que lo tenía puesto
+         -- se le saca: dos productos con el mismo código hacen que el lector
+         -- cobre uno por otro y que el ERP no pueda nombrar a ninguno.
+         ean = CASE WHEN $17::boolean AND ean = $18::text THEN NULL ELSE COALESCE($3, ean) END,
          descripcion = COALESCE($4, descripcion),
          brand = COALESCE($5, brand),
          alicuota_iva = COALESCE($6, alicuota_iva),
@@ -69,7 +112,7 @@ async function aplicarFicha(ficha: B2BFicha): Promise<number> {
       [
         pres.id,
         nombreDeLinea(ficha, pres.nombre),
-        pres.ean_propio ?? ficha.ean,
+        eanDeFormato(ficha, pres),
         ficha.descripcion,
         ficha.marca,
         ficha.alicuota_iva === null || ficha.alicuota_iva === undefined
@@ -79,6 +122,8 @@ async function aplicarFicha(ficha: B2BFicha): Promise<number> {
         ficha.pasillo_id, ficha.pasillo_nombre,
         ficha.rubro_id, ficha.rubro_nombre,
         ficha.subrubro_id, ficha.subrubro_nombre,
+        ficha.id, Number(pres.factor) || 1,
+        varias && eanDeFormato(ficha, pres) === null, ficha.ean,
       ]
     );
     tocadas += rowCount ?? 0;
@@ -126,7 +171,7 @@ let corriendo = false;
  * título deja el mismo título.
  */
 export async function sincronizarFichas(): Promise<number> {
-  if (isMockMode() || !config.platformKey) return 0;
+  if (!isMockMode() && !config.platformKey) return 0;
   if (corriendo) return 0;
   corriendo = true;
   try {
@@ -168,6 +213,7 @@ async function sincronizar(): Promise<number> {
     }
     for (const f of fichas) vistas.add(f.id);
 
+    await guardarFormatos(fichas);
     for (const ficha of fichas) filas += await aplicarFicha(ficha);
     leidas += fichas.length;
 
@@ -197,7 +243,7 @@ async function sincronizar(): Promise<number> {
 }
 
 export function iniciarFichas(): void {
-  if (isMockMode() || !config.platformKey) {
+  if (!isMockMode() && !config.platformKey) {
     console.log("[fichas] sin NEXOPOS_PLATFORM_KEY: las correcciones del catálogo no se sincronizan");
     return;
   }
@@ -215,6 +261,7 @@ export function iniciarFichas(): void {
     });
   // No al arrancar de una: el primer arranque después de un deploy tiene la
   // migración recién aplicada y el resto de los servicios subiendo.
-  setTimeout(correr, 60_000).unref();
+  // En modo mock no hay a quién esperar, y sin fichas no hay formatos que probar.
+  setTimeout(correr, isMockMode() ? 500 : 60_000).unref();
   setInterval(correr, CADA).unref();
 }

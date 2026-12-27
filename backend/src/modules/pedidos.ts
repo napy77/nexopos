@@ -6,6 +6,7 @@ import { HttpError } from "../middleware/error.js";
 import { operador } from "../middleware/auth.js";
 import { sesionAbierta } from "./caja.js";
 import { descontarCupo } from "./disponibilidad.js";
+import { moverStock, capasDevueltas, valoresCosto, COLUMNAS_COSTO } from "../lib/capas.js";
 import { periodoAbierto } from "./cuenta-corriente.js";
 import { encolarMovimiento } from "./clubpay-outbox.js";
 import { encolarEvento, type EventoPedido } from "./webhooks.js";
@@ -132,7 +133,7 @@ export async function aceptarPedido(
     }
 
     const { rows: lineas } = await client.query(
-      "SELECT product_id, quantity FROM order_lines WHERE order_id = $1", [id]
+      "SELECT id, product_id, quantity FROM order_lines WHERE order_id = $1", [id]
     );
     for (const l of lineas) {
       const { rows } = await client.query(
@@ -143,20 +144,21 @@ export async function aceptarPedido(
       // estar atrasado y el que sabe si están es el que va a buscarlos.
       // Igual que en el mostrador, el declarado también resta su cantidad
       // (ver POST /api/sales).
+      //
+      // El movimiento queda donde se movió la mercadería —al aceptar— y no al
+      // entregar: si no, el inventario cambia sin que nada lo explique. El
+      // costo se anota acá por lo mismo, y pasa a la nota de venta al entregar.
+      const salida = await moverStock(client, {
+        commerceId, productId: Number(l.product_id), delta: -Number(l.quantity),
+        tipo: "sale", referencia: `PEDIDO-${pedido.code}`,
+      });
       await client.query(
-        "UPDATE stock_items SET quantity = quantity - $3, updated_at = now() WHERE commerce_id = $1 AND product_id = $2",
-        [commerceId, l.product_id, l.quantity]
+        `UPDATE order_lines SET (${COLUMNAS_COSTO}) = ($2, $3, $4, $5, $6) WHERE id = $1`,
+        [l.id, ...valoresCosto(salida)]
       );
       if (rows[0]?.availability_policy === "declared") {
         await descontarCupo(client, commerceId, Number(l.product_id), Number(l.quantity));
       }
-      // El movimiento queda donde se movió la mercadería —al aceptar— y no al
-      // entregar: si no, el inventario cambia sin que nada lo explique.
-      await client.query(
-        `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-         VALUES ($1, $2, 'sale', $3, $4)`,
-        [commerceId, l.product_id, -Number(l.quantity), `PEDIDO-${pedido.code}`]
-      );
     }
     await client.query(
       "UPDATE orders SET status = 'aceptado', ready_estimate = $2, updated_at = now() WHERE id = $1",
@@ -244,14 +246,14 @@ export async function cancelarPedido(
     // Si ya se había aceptado, el stock estaba descontado y vuelve
     if (["aceptado", "listo", "en_camino"].includes(pedido.status)) {
       const { rows: lineas } = await client.query(
-        "SELECT product_id, quantity FROM order_lines WHERE order_id = $1", [id]
+        "SELECT product_id, quantity, costo_detalle FROM order_lines WHERE order_id = $1", [id]
       );
       for (const l of lineas) {
-        await client.query(
-          `UPDATE stock_items SET quantity = quantity + $3, updated_at = now()
-            WHERE commerce_id = $1 AND product_id = $2`,
-          [commerceId, l.product_id, l.quantity]
-        );
+        await moverStock(client, {
+          commerceId, productId: Number(l.product_id), delta: Number(l.quantity),
+          tipo: "return", referencia: `PEDIDO-${pedido.code} cancelado`,
+          capas: capasDevueltas(l.costo_detalle, Number(l.quantity)),
+        });
       }
     }
     /*
@@ -406,13 +408,15 @@ async function emitirNotaDeVenta(
   );
 
   const { rows: lineas } = await client.query(
-    "SELECT product_id, quantity, unit_price FROM order_lines WHERE order_id = $1",
+    "SELECT id FROM order_lines WHERE order_id = $1 ORDER BY id",
     [pedido.id]
   );
   for (const l of lineas) {
+    // Con el costo que tenían las unidades cuando salieron, al aceptar.
     await client.query(
-      "INSERT INTO sale_items (sale_id, product_id, quantity, unit_price) VALUES ($1,$2,$3,$4)",
-      [venta.id, l.product_id, l.quantity, l.unit_price]
+      `INSERT INTO sale_items (sale_id, product_id, quantity, unit_price, ${COLUMNAS_COSTO})
+       SELECT $1, product_id, quantity, unit_price, ${COLUMNAS_COSTO} FROM order_lines WHERE id = $2`,
+      [venta.id, l.id]
     );
   }
   await client.query(

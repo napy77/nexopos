@@ -15,6 +15,7 @@ import { encolarMovimiento } from "./clubpay-outbox.js";
 import { descontarCupo } from "./disponibilidad.js";
 import { periodoAbierto, estadoCredito } from "./cuenta-corriente.js";
 import { encolarStockB2B } from "./b2b-stock.js";
+import { moverStock, capasDevueltas, valoresCosto, COLUMNAS_COSTO } from "../lib/capas.js";
 import { consultarCobroMP, devolverCobroMP } from "../integrations/clubpay-cobros.js";
 import { aplicarCobro } from "./mercadopago.js";
 
@@ -159,17 +160,8 @@ salesRouter.post("/", async (req, res, next) => {
       if (!unitPrice) throw new HttpError(400, `El producto ${item.productId} no tiene precio de venta definido`);
       lines.push({ productId: item.productId, quantity: item.quantity, unitPrice });
 
-      // También el producto declarado (lo que hace el comercio) resta su
-      // cantidad. No es un inventario sino lo que el comerciante calcula que
-      // tiene —hizo 100 sandwiches—, y es lo que la caja muestra en la
-      // grilla: si no baja al vender, no le sirve para ver cuántos quedan. El
-      // reembolso ya la devolvía, y el número sólo subía. Nunca toca
-      // insumos, y el cupo del día (si tiene) se descuenta aparte.
-      await client.query(
-        `UPDATE stock_items SET quantity = quantity - $3, updated_at = now()
-         WHERE commerce_id = $1 AND product_id = $2`,
-        [commerceId, item.productId, item.quantity]
-      );
+      // El stock baja más abajo, con el número de ticket ya puesto: el FOR
+      // UPDATE de recién deja la fila tomada hasta el final.
       if (rows[0].availability_policy === "declared") {
         await descontarCupo(client, commerceId, item.productId, item.quantity);
       }
@@ -346,14 +338,22 @@ salesRouter.post("/", async (req, res, next) => {
       );
     }
     for (const l of lines) {
+      // También el producto declarado (lo que hace el comercio) resta su
+      // cantidad. No es un inventario sino lo que el comerciante calcula que
+      // tiene —hizo 100 sandwiches—, y es lo que la caja muestra en la
+      // grilla: si no baja al vender, no le sirve para ver cuántos quedan. El
+      // reembolso ya la devolvía, y el número sólo subía. Nunca toca
+      // insumos, y el cupo del día (si tiene) se descuenta aparte.
+      const salida = await moverStock(client, {
+        commerceId, productId: l.productId, delta: -l.quantity,
+        tipo: "sale", referencia: `TICKET-${sale.ticket_number}`,
+      });
+      // Lo que costaron estas unidades queda escrito en el renglón y no se
+      // recalcula: el costo de mañana no puede cambiar la ganancia de hoy.
       await client.query(
-        `INSERT INTO sale_items (sale_id, product_id, quantity, unit_price) VALUES ($1, $2, $3, $4)`,
-        [sale.id, l.productId, l.quantity, l.unitPrice]
-      );
-      await client.query(
-        `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-         VALUES ($1, $2, 'sale', $3, $4)`,
-        [commerceId, l.productId, -l.quantity, `TICKET-${sale.ticket_number}`]
+        `INSERT INTO sale_items (sale_id, product_id, quantity, unit_price, ${COLUMNAS_COSTO})
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [sale.id, l.productId, l.quantity, l.unitPrice, ...valoresCosto(salida)]
       );
     }
 
@@ -482,7 +482,7 @@ salesRouter.post("/:id/refund", async (req, res, next) => {
     if (existing[0]) throw new HttpError(400, "Ese ticket ya fue reembolsado");
 
     const { rows: items } = await client.query(
-      "SELECT product_id, quantity, unit_price FROM sale_items WHERE sale_id = $1",
+      `SELECT product_id, quantity, unit_price, ${COLUMNAS_COSTO} FROM sale_items WHERE sale_id = $1`,
       [original.id]
     );
 
@@ -548,21 +548,21 @@ salesRouter.post("/:id/refund", async (req, res, next) => {
     }
 
     for (const item of items) {
+      // El espejo exacto de lo vendido, costo incluido: la ganancia de las dos
+      // ventas juntas tiene que dar cero.
       await client.query(
-        "INSERT INTO sale_items (sale_id, product_id, quantity, unit_price) VALUES ($1, $2, $3, $4)",
-        [refund.id, item.product_id, -item.quantity, item.unit_price]
+        `INSERT INTO sale_items (sale_id, product_id, quantity, unit_price, ${COLUMNAS_COSTO})
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [refund.id, item.product_id, -item.quantity, item.unit_price,
+         item.costo_total === null ? null : -item.costo_total, item.costo_ultimo, item.costo_estimado,
+         item.costo_detalle === null ? null : JSON.stringify(item.costo_detalle), item.iva]
       );
-      // La mercadería vuelve al stock
-      await client.query(
-        `UPDATE stock_items SET quantity = quantity + $3, updated_at = now()
-         WHERE commerce_id = $1 AND product_id = $2`,
-        [commerceId, item.product_id, item.quantity]
-      );
-      await client.query(
-        `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-         VALUES ($1, $2, 'return', $3, $4)`,
-        [commerceId, item.product_id, item.quantity, `REEMBOLSO-${refund.ticket_number}`]
-      );
+      // La mercadería vuelve al stock, a las mismas capas de donde salió
+      await moverStock(client, {
+        commerceId, productId: Number(item.product_id), delta: Number(item.quantity),
+        tipo: "return", referencia: `REEMBOLSO-${refund.ticket_number}`,
+        capas: capasDevueltas(item.costo_detalle, Number(item.quantity)),
+      });
     }
     if (original.payment_method === "account" && original.customer_id) {
       const { rows: [movimiento] } = await client.query(

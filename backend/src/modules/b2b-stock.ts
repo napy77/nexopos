@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import { pool, audit } from "../db.js";
 import { operador } from "../middleware/auth.js";
+import { moverStock } from "../lib/capas.js";
 import { HttpError } from "../middleware/error.js";
 import { ajustarStockB2B, presentarseAB2B, isMockMode, type ResultadoStockB2B } from "../integrations/nexob2b.js";
 import { requierePlataforma } from "./plataforma.js";
@@ -304,15 +305,10 @@ async function aplicarStockDeB2B(
       const delta = stock - Number(linea.quantity);
       if (delta === 0) { sinCambio++; continue; }
 
-      await client.query(
-        "UPDATE stock_items SET quantity = $3, updated_at = now() WHERE commerce_id = $1 AND product_id = $2",
-        [commerceId, linea.product_id, stock]
-      );
-      await client.query(
-        `INSERT INTO stock_movements (commerce_id, product_id, type, quantity, reference)
-         VALUES ($1, $2, 'b2b', $3, $4)`,
-        [commerceId, linea.product_id, delta, `NexoB2B (${origen})`]
-      );
+      await moverStock(client, {
+        commerceId, productId: Number(linea.product_id), delta,
+        tipo: "b2b", referencia: `NexoB2B (${origen})`,
+      });
       aplicados++;
     }
     await client.query("COMMIT");

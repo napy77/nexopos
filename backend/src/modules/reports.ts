@@ -191,3 +191,94 @@ reportsRouter.get("/receivables", async (req, res, next) => {
     next(err);
   }
 });
+
+/**
+ * GET /api/reports/ganancia?desde=&hasta=&q= — cuánto se ganó, por producto.
+ *
+ * La ganancia sale del costo real de cada unidad vendida (PEPS), escrito en el
+ * renglón al venderla. Se parte en dos (ADR-0004):
+ *
+ *   margen normal     precio − último costo: lo que el comerciante calculó
+ *   extraordinario    último costo − costo real: lo que ganó por tener stock
+ *                     comprado más barato. No se repite cuando se termina, y por
+ *                     eso no puede ir mezclado con el otro.
+ *
+ * Los formatos de un producto se suman en la unidad más chica: 2 cajas y 5
+ * botellas son 17 botellas. Los reembolsos son ventas en negativo y restan
+ * solos. Lo vendido antes de guardar el costo se informa aparte: contarlo como
+ * ganancia entera sería inventarla.
+ */
+const GANANCIA = `
+  WITH r AS (
+    SELECT p.id, p.ficha_id, p.name, p.unit, p.brand, p.ean,
+           i.quantity, i.costo_total, i.costo_estimado,
+           i.quantity * i.unit_price
+             -- El descuento es de toda la venta: a cada renglón le toca su parte
+             * CASE WHEN s.subtotal <> 0 THEN GREATEST(1 - s.discount / s.subtotal, 0) ELSE 1 END
+             / (1 + COALESCE(i.iva, 0) / 100) AS neto,
+           i.quantity * i.costo_ultimo - i.costo_total AS extra,
+           COALESCE(f.factor / minimo.factor, 1) AS unidades, minimo.nombre AS minimo_nombre, f.ficha_nombre
+      FROM sale_items i
+      JOIN sales s ON s.id = i.sale_id
+      JOIN products p ON p.id = i.product_id
+      LEFT JOIN formatos f ON f.presentacion_id = p.nexob2b_id
+      LEFT JOIN LATERAL (SELECT m.factor, m.nombre FROM formatos m
+                          WHERE m.ficha_id = f.ficha_id ORDER BY m.factor LIMIT 1) minimo ON true
+     WHERE s.commerce_id = $1
+       AND (s.created_at AT TIME ZONE '${ZONA}')::date BETWEEN $2::date AND $3::date
+  )
+  SELECT COALESCE(MAX(ficha_nombre), MAX(name)) AS nombre,
+         COALESCE(MAX(minimo_nombre), MAX(unit)) AS unidad,
+         SUM(quantity * unidades) AS cantidad,
+         SUM(neto) FILTER (WHERE costo_total IS NOT NULL) AS venta,
+         SUM(costo_total) AS costo,
+         SUM(extra) AS extraordinario,
+         SUM(neto) FILTER (WHERE costo_total IS NULL) AS sin_costo,
+         SUM(neto) FILTER (WHERE costo_estimado) AS estimado
+    FROM r
+   WHERE $4::text = '' OR name ILIKE '%' || $4 || '%' OR ean = $4 OR brand ILIKE '%' || $4 || '%'
+   GROUP BY COALESCE(ficha_id, 'p' || id)`;
+
+reportsRouter.get("/ganancia", async (req, res, next) => {
+  try {
+    const desde = req.query.desde === undefined ? hoy() : fechaValida(req.query.desde);
+    const hasta = req.query.hasta === undefined ? hoy() : fechaValida(req.query.hasta);
+    if (desde > hasta) throw new HttpError(400, "La fecha de inicio es posterior a la de fin.");
+    const [{ rows }, { rows: [cupon] }] = await Promise.all([
+      pool.query(GANANCIA, [req.auth.commerceId, desde, hasta, String(req.query.q ?? "").trim()]),
+      // Un beneficio de ClubPay no baja el total de la venta (entra como forma
+      // de pago), así que no está descontado acá. Se informa para que se vea.
+      pool.query(
+        `SELECT COALESCE(SUM(sp.amount), 0) AS total
+           FROM sale_payments sp JOIN sales s ON s.id = sp.sale_id
+          WHERE s.commerce_id = $1 AND sp.method = 'coupon'
+            AND (s.created_at AT TIME ZONE '${ZONA}')::date BETWEEN $2::date AND $3::date`,
+        [req.auth.commerceId, desde, hasta]
+      ),
+    ]);
+    const dos = (n: number) => Math.round(n * 100) / 100;
+    const productos = rows.map((r) => {
+      const venta = Number(r.venta ?? 0), costo = Number(r.costo ?? 0), extra = Number(r.extraordinario ?? 0);
+      return {
+        nombre: r.nombre, unidad: r.unidad, cantidad: Number(r.cantidad),
+        venta: dos(venta), costo: dos(costo), ganancia: dos(venta - costo),
+        normal: dos(venta - costo - extra), extraordinario: dos(extra),
+        sinCosto: dos(Number(r.sin_costo ?? 0)), estimado: dos(Number(r.estimado ?? 0)),
+      };
+    }).filter((p) => p.cantidad !== 0 || p.venta !== 0 || p.sinCosto !== 0)
+      .sort((a, b) => b.ganancia - a.ganancia || a.nombre.localeCompare(b.nombre));
+    const suma = (k: "venta" | "costo" | "ganancia" | "normal" | "extraordinario" | "sinCosto" | "estimado") =>
+      dos(productos.reduce((t, p) => t + p[k], 0));
+    res.json({
+      desde, hasta,
+      total: {
+        venta: suma("venta"), costo: suma("costo"), ganancia: suma("ganancia"), normal: suma("normal"),
+        extraordinario: suma("extraordinario"), sinCosto: suma("sinCosto"), estimado: suma("estimado"),
+        beneficiosClubpay: Number(cupon.total),
+      },
+      productos,
+    });
+  } catch (err) {
+    next(err);
+  }
+});

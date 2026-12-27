@@ -18,6 +18,7 @@ const NAV = [
   { href: "/compras", label: "Compras" },
   { href: "/productos", label: "Productos" },
   { href: "/margenes", label: "Márgenes" },
+  { href: "/ganancia", label: "Ganancia" },
   { href: "/campanas", label: "Campañas" },
   { href: "/clientes", label: "Clientes" },
 ];

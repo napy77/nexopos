@@ -1,5 +1,6 @@
 "use client";
 
+import { ReglasDesarme } from "@/components/ReglasDesarme";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { ClavesApi } from "@/components/ClavesApi";
@@ -673,6 +674,8 @@ export default function ConfiguracionPage() {
         <ClavesApi onError={setError} />
 
         <StockB2B onError={setError} />
+
+        <ReglasDesarme />
 
         <div className="card" style={{ minWidth: 300 }}>
           <h2>Datos del comercio</h2>

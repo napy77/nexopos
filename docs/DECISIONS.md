@@ -385,3 +385,46 @@ más puede leer.
 **Consecuencias.** Una sesión nueva empieza con *"Lee CLAUDE.md y
 docs/CURRENT_STATE.md"*. `CURRENT_STATE.md` se mantiene corto porque se lee
 siempre.
+
+---
+
+## DEC-024 · Desarmar es explícito, y ante la duda queda como se compró
+
+**Fecha:** 27 de diciembre de 2026 · **Estado:** vigente · ADR-0003
+
+**Decisión.** Abrir una caja es una operación que alguien confirma, o que sigue
+una regla que alguien puso. Saltear la pregunta deja la compra cerrada. Vender
+sin sueltas no abre la caja sola: avisa y la venta sale igual.
+
+**Motivo.** No hay rearmar. Dejar de más cerrado se arregla con un botón; abrir
+de más, no.
+
+---
+
+## DEC-025 · Precio sobre el último costo, ganancia por PEPS
+
+**Fecha:** 27 de diciembre de 2026 · **Estado:** vigente · ADR-0004
+
+**Decisión.** El costo queda fijo en la línea al vender. La ganancia se muestra
+en dos partes: normal (contra el último costo) y extraordinaria (lo que se ganó
+por haber comprado antes). Lo que no tiene costo se cuenta aparte.
+
+**Motivo.** Con inflación, sumadas parecen un margen que no se va a repetir.
+
+**Consecuencias.** Toda cantidad pasa por `lib/capas.ts`. Lo vendido sin stock
+toma el último costo y queda marcado como estimado.
+
+---
+
+## DEC-026 · La auditoría tiene su propio pool
+
+**Fecha:** 27 de diciembre de 2026 · **Estado:** vigente
+
+**Decisión.** `audit()` usa `poolAuditoria`, separado del principal.
+
+**Motivo.** Pedía una segunda conexión con la de la transacción todavía tomada:
+diez operaciones a la vez ocupaban las diez y se esperaban entre sí. El backend
+quedaba trabado entero.
+
+**Consecuencias.** No pedir otra conexión de `pool` dentro de una transacción.
+Una venta con ClubPay o Mercado Pago todavía lo hace (`clubpayKey(req)`).

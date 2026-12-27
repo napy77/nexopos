@@ -14,6 +14,11 @@ interface StockItem {
   brand: string | null; descripcion: string | null;
   pasillo_id: string | null; rubro_id: string | null; subrubro_id: string | null;
   pasillo_nombre: string | null; rubro_nombre: string | null; subrubro_nombre: string | null;
+  desarma_en: { formato: string; inferior: string; contiene: number; inferiorCantidad: number } | null;
+}
+interface Costos {
+  capas: { entrada_at: string; restante: string; costo: string | null; referencia: string | null }[];
+  historial: { costo: string | null; costo_anterior: string | null; precio: string | null; precio_anterior: string | null; created_at: string }[];
 }
 interface Movement {
   id: number; name: string; type: string; quantity: string; reference: string | null; created_at: string;
@@ -22,6 +27,7 @@ import type { B2BProductoMaestro, B2BPresentacionMaestra, B2BTaxonomia, B2BProdu
 import { addToCart } from "@/lib/cart";
 import { prepararFotoGaleria, prepararImagen } from "@/lib/imagen";
 import { Foto } from "@/lib/foto";
+import { Desarmar, num, resumenDesarme } from "@/components/Desarmar";
 
 interface AltaEnCurso { producto: B2BProductoMaestro; opciones: B2BPresentacionMaestra[]; presIdx: number }
 
@@ -40,12 +46,18 @@ function buildOpciones(producto: B2BProductoMaestro): B2BPresentacionMaestra[] {
   }];
 }
 
+/** El EAN de la ficha es el de la unidad: una caja sin código propio no tiene. */
+const eanDe = (p: B2BProductoMaestro, pres: B2BPresentacionMaestra): string | null =>
+  pres.ean_propio ?? ((p.presentaciones?.length ?? 0) < 2 || Number(pres.factor) === 1 ? p.ean : null);
+
 const MOVE_LABEL: Record<string, string> = {
   purchase_reception: "Recepción de compra",
   sale: "Venta",
   manual_adjustment: "Ajuste manual",
   return: "Devolución",
   erp: "Escrito por tu sistema",
+  b2b: "Aviso de NexoB2B",
+  desarme: "Desarme",
   import: "Importación de catálogo propio",
 };
 
@@ -76,6 +88,8 @@ export default function ProductosPage() {
   const [editandoCampo, setEditandoCampo] = useState<{ id: number; campo: string } | null>(null);
   const [comprando, setComprando] = useState<{ item: StockItem; productos: B2BProducto[] | null } | null>(null);
   const [editandoPropio, setEditandoPropio] = useState<StockItem | null>(null);
+  const [desarmando, setDesarmando] = useState<StockItem | null>(null);
+  const [costos, setCostos] = useState<{ item: StockItem; datos: Costos | null } | null>(null);
 
   const load = useCallback(async () => {
     const params = new URLSearchParams({ q, lowOnly: String(lowOnly) });
@@ -129,7 +143,10 @@ export default function ProductosPage() {
         );
         if (matchEan) {
           const opciones = buildOpciones(matchEan);
-          const idx = opciones.findIndex((o) => o.ean_propio === termino);
+          // El EAN de la ficha es el de la unidad: sin esto se abría la primera
+          // presentación, que podía ser la caja.
+          const propio = opciones.findIndex((o) => o.ean_propio === termino);
+          const idx = propio >= 0 ? propio : opciones.findIndex((o) => Number(o.factor) === 1);
           setAdding({ producto: matchEan, opciones, presIdx: idx >= 0 ? idx : 0 });
         }
       } catch (err) {
@@ -260,7 +277,7 @@ export default function ProductosPage() {
           meta: {
             productoNombre: producto.nombre,
             presentacionNombre: pres.nombre,
-            ean: pres.ean_propio ?? producto.ean,
+            ean: eanDe(producto, pres),
             descripcion: producto.descripcion ?? null,
             marca: producto.marca,
             pasilloId: producto.pasillo_id,
@@ -393,6 +410,17 @@ export default function ProductosPage() {
       load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo guardar");
+    }
+  }
+
+  async function verCostos(item: StockItem) {
+    setError("");
+    setCostos({ item, datos: null });
+    try {
+      setCostos({ item, datos: await api<Costos>(`/api/stock/${item.product_id}/costos`) });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudieron traer los costos");
+      setCostos(null);
     }
   }
 
@@ -687,7 +715,7 @@ export default function ProductosPage() {
                   {(adding.producto.descripcion?.length ?? 0) > 180 && "…"}
                 </p>
                 <p className="muted">
-                  EAN: {adding.opciones[adding.presIdx].ean_propio ?? adding.producto.ean ?? "—"}
+                  EAN: {eanDe(adding.producto, adding.opciones[adding.presIdx]) ?? "—"}
                   {adding.producto.alicuota_iva != null && ` · IVA ${adding.producto.alicuota_iva}%`}
                 </p>
               </div>
@@ -775,10 +803,20 @@ export default function ProductosPage() {
                   onEditar={() => setEditandoCampo({ id: s.product_id, campo: "minStock" })}
                   onGuardar={guardarPrecio} onCancelar={() => setEditandoCampo(null)}
                 />
-                <td style={{ whiteSpace: "nowrap" }}>
+                <td style={{ minWidth: 190 }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                   <button className="small secondary" onClick={() => setEditing(s)} title="Corregir la cantidad en góndola">
                     Ajustar stock
-                  </button>{" "}
+                  </button>
+                  <button className="small secondary" onClick={() => verCostos(s)} title="Cuánto costó lo que tenés y cómo cambió">
+                    Costos
+                  </button>
+                  {s.desarma_en && Number(s.quantity) >= 1 && (
+                    <button className="small secondary" onClick={() => setDesarmando(s)}
+                      title={`Cada uno trae ${num(s.desarma_en.contiene)} ${s.desarma_en.inferior}`}>
+                      Desarmar
+                    </button>
+                  )}
                   {s.origen === "propio" ? (
                     <button className="small" onClick={() => abrirEdicion(s)} title="Editar la ficha del producto">
                       Editar ficha
@@ -788,6 +826,7 @@ export default function ProductosPage() {
                       Comprar
                     </button>
                   )}
+                  </div>
                 </td>
               </tr>
             ))}
@@ -850,6 +889,67 @@ export default function ProductosPage() {
                 <button type="button" className="secondary" onClick={() => setEditing(null)}>Cancelar</button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {desarmando?.desarma_en && (
+        <Desarmar
+          que={{
+            productId: desarmando.product_id, hay: Number(desarmando.quantity),
+            formato: desarmando.desarma_en.formato, inferior: desarmando.desarma_en.inferior,
+            contiene: desarmando.desarma_en.contiene, inferiorHay: desarmando.desarma_en.inferiorCantidad,
+          }}
+          onCerrar={() => setDesarmando(null)}
+          onListo={(r) => {
+            setDesarmando(null);
+            setOkMsg(resumenDesarme(r));
+            setTimeout(() => setOkMsg(""), 8000);
+            load();
+          }} />
+      )}
+
+      {costos && (
+        <div className="modal-backdrop" onClick={() => setCostos(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 620 }}>
+            <h2 style={{ marginTop: 0 }}>Costos: {costos.item.name}</h2>
+            {!costos.datos ? <p className="muted">Cargando…</p> : (
+              <>
+                <h2 style={{ fontSize: 15 }}>Lo que tenés hoy</h2>
+                <p className="muted" style={{ fontSize: 12 }}>
+                  Al vender sale primero lo que entró primero. El precio se pone sobre el último costo.
+                </p>
+                <table>
+                  <thead><tr><th>Entró</th><th className="num">Quedan</th><th className="num">Costo sin IVA</th><th></th></tr></thead>
+                  <tbody>
+                    {costos.datos.capas.map((c, i) => (
+                      <tr key={i}>
+                        <td>{new Date(c.entrada_at).toLocaleDateString("es-AR")}</td>
+                        <td className="num">{num(c.restante)}</td>
+                        <td className="num">{c.costo === null ? "sin costo" : money(c.costo)}</td>
+                        <td className="muted" style={{ fontSize: 12 }}>{c.referencia}</td>
+                      </tr>
+                    ))}
+                    {costos.datos.capas.length === 0 && <tr><td colSpan={4} className="muted">No hay stock.</td></tr>}
+                  </tbody>
+                </table>
+                <h2 style={{ fontSize: 15, marginTop: 16 }}>Cómo cambiaron</h2>
+                <table>
+                  <thead><tr><th>Fecha</th><th className="num">Costo</th><th className="num">Precio de venta</th></tr></thead>
+                  <tbody>
+                    {costos.datos.historial.map((h, i) => (
+                      <tr key={i}>
+                        <td>{new Date(h.created_at).toLocaleString("es-AR")}</td>
+                        <td className="num">{h.costo === null ? "—" : money(h.costo)}</td>
+                        <td className="num">{h.precio === null ? "—" : money(h.precio)}</td>
+                      </tr>
+                    ))}
+                    {costos.datos.historial.length === 0 && <tr><td colSpan={3} className="muted">Todavía no hubo cambios.</td></tr>}
+                  </tbody>
+                </table>
+              </>
+            )}
+            <button type="button" className="secondary" style={{ marginTop: 12 }} onClick={() => setCostos(null)}>Cerrar</button>
           </div>
         </div>
       )}

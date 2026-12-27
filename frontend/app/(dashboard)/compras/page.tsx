@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { IngresarCompra, type Decision, type Renglon } from "@/components/IngresarCompra";
+import { num, type Desarmado } from "@/components/Desarmar";
 import Link from "next/link";
 import { api, money } from "@/lib/api";
 import { loadCart, saveCart, type CartLine } from "@/lib/cart";
@@ -21,6 +23,8 @@ export default function ComprasPage() {
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
   const [busy, setBusy] = useState(false);
+  const [ingresando, setIngresando] = useState(false);
+  const [porIngresar, setPorIngresar] = useState<{ orderId: number; renglones: Renglon[] } | null>(null);
 
   const loadOrders = useCallback(() => {
     api<{ ordenes: Order[]; sync: SyncEstado }>("/api/purchases")
@@ -51,13 +55,39 @@ export default function ComprasPage() {
     loadOrders();
   }
 
+  /** Ingresa directo, salvo que haya algo cerrado sin regla: ahí pregunta. */
   async function receive(orderId: number) {
+    if (ingresando) return;
     setError("");
+    setIngresando(true);
     try {
-      await api(`/api/purchases/${orderId}/receive`, { method: "POST" });
+      const f = await api<{ preguntar: boolean; items: Renglon[] }>(`/api/purchases/${orderId}/formatos`);
+      if (f.preguntar) setPorIngresar({ orderId, renglones: f.items });
+      else await ingresar(orderId, []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al recibir");
+    } finally {
+      setIngresando(false);
+    }
+  }
+
+  async function ingresar(orderId: number, decisiones: Decision[]) {
+    setIngresando(true);
+    try {
+      const r = await api<{ desarmes: Desarmado[] }>(`/api/purchases/${orderId}/receive`, {
+        method: "POST", body: JSON.stringify({ decisiones }),
+      });
+      const sinPrecio = [...new Set(r.desarmes.filter((d) => d.inferior.sinPrecio).map((d) => d.inferior.nombre))];
+      setOk("Compra ingresada al stock." +
+        (r.desarmes.length ? ` Se desarmó: ${r.desarmes.map((d) => `${num(d.inferior.salieron)} ${d.inferior.nombre}`).join(", ")}.` : "") +
+        (sinPrecio.length ? " Hay formatos nuevos sin precio de venta: ponéselo en Productos." : ""));
+      setTimeout(() => setOk(""), 9000);
       loadOrders();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error al recibir");
+    } finally {
+      setPorIngresar(null);
+      setIngresando(false);
     }
   }
 
@@ -76,6 +106,10 @@ export default function ComprasPage() {
       <h1>Compras a mayoristas</h1>
       {error && <p className="error">{error}</p>}
       {ok && <p className="badge ok" style={{ fontSize: 14 }}>{ok}</p>}
+      {porIngresar && (
+        <IngresarCompra renglones={porIngresar.renglones} trabajando={ingresando}
+          onIngresar={(d) => ingresar(porIngresar.orderId, d)} onCerrar={() => setPorIngresar(null)} />
+      )}
 
       <div className="card">
         <h2>Carrito de compra</h2>
@@ -153,6 +187,7 @@ export default function ComprasPage() {
                       <button
                         className={`small ${faltaIngresar ? "" : "secondary"}`}
                         onClick={() => receive(o.id)}
+                        disabled={ingresando}
                       >
                         Ingresar al stock
                       </button>

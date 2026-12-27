@@ -219,6 +219,9 @@ POST /api/erp/v1/pedidos/:code/cancelar   { motivo }       → el pedido
   con el `nombre`. El `stock` **reemplaza**; un campo que no viene no borra. Se
   analiza en segundo plano (miles de consultas a NexoB2B no entran en el minuto
   de nginx) y se aplica todo junto, sin vista previa.
+- **El EAN nombra a la unidad** (CR-0005). Una caja o un pallet sin código propio
+  viene con `ean: null` y hay que nombrarla por `id`. Antes repetía el de la
+  unidad y el ERP no podía distinguirlas.
 - **`pedido_code` en `/ventas`**: `null` para el mostrador; el código del
   pedido en la nota de un pedido de la tienda entregado y en su reembolso.
 
