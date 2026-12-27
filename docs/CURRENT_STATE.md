@@ -114,6 +114,11 @@ documento de refuerzo. Avisa en el alta y lista los sospechosos. **No fusiona.**
 - **Una venta con ClubPay o Mercado Pago pide otra conexión dentro de la
   transacción** (`clubpayKey(req)`): con diez a la vez el backend se puede
   trabar. En `audit()`, que lo hacía siempre, ya está corregido (DEC-026).
+- **Ganancia sale inflada si el comercio apagó «Sumarle el IVA»**, o si el
+  producto no tiene alícuota: compara precio final contra costo neto. Propuesta en
+  `RESPUESTA-3-CR-0005-AJUSTES-A-NEXO-ECOSYSTEM.md`, **sin programar**: espera a
+  German y Matías. Ahí están también «El stock lo maneja mi sistema» (comercios con
+  ERP) y «Dar de baja» un producto.
 - **No hay tests automatizados.** La verificación es manual contra la base y la
   API. Es la deuda más grande del proyecto.
 
