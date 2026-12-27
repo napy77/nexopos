@@ -2,7 +2,8 @@
 
 **Tema:** CR-0005, formatos, desarme y costos (ADR-0003 y ADR-0004).
 **Fecha:** 27 de diciembre de 2026.
-**Estado:** hecho y probado en local, con el catálogo simulado. **Sin desplegar.**
+**Estado:** **desplegado el 27/12** (`8f02c3f`, visto en `/health`). Probado en local con
+el catálogo simulado; con datos reales, todavía no.
 
 Está todo lo que pedían para la web y el backend. La app móvil también tiene las
 pantallas, sin publicar todavía; la versión instalada sigue andando como antes.
@@ -130,13 +131,13 @@ Son puntos que ustedes ya les pasaron. Para nosotros el orden es:
 
 El trabajo de NexoPOS para la web está terminado. El orden que proponemos:
 
-1. Respaldar la base y desplegar NexoPOS. No depende de que NexoB2B despliegue.
+1. Desplegar NexoPOS. **Hecho el 27/12.**
 2. NexoB2B despliega el aviso de cambios en presentaciones y corrige factores.
 3. Recién ahí, prender reglas automáticas en los comercios.
-4. Publicar la app móvil, **después** del paso 1: usa rutas que hoy no están en
-   producción.
+4. Publicar la app móvil, **después** del paso 1: usa rutas que antes no
+   existían.
 
-## Lo que conviene saber antes de desplegar
+## Lo que conviene saber de este despliegue
 
 | Qué | Consecuencia |
 |---|---|
@@ -145,7 +146,7 @@ El trabajo de NexoPOS para la web está terminado. El orden que proponemos:
 | **Las cajas pierden el EAN de la botella** | Un ERP que nombraba la caja por ese EAN ahora llega a la botella, o a nada si el comercio no la tiene. Tiene que usar el id. **Avisar a Nexo-odoo.** |
 | **Corregir un costo a mano** | Cambia el último costo, no el de lo ya comprado. |
 | **Con ERP** | El ERP sigue mandando cantidad y costo. NexoPOS no le cambia la valuación; su cuenta PEPS es para sus propias pantallas. |
-| **Volver atrás** | El código anterior no mantiene las capas: volver después de haber operado obliga a rehacerlas. Conviene respaldar la base antes. |
+| **Volver atrás** | El código anterior no mantiene las capas: volver después de haber operado obliga a rehacerlas. |
 
 La alerta de stock cuenta lo cerrado **hacia arriba**: si faltan botellas suma
 las que hay en cajas. Si faltan cajas no suma botellas sueltas, porque no se
