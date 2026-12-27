@@ -17,7 +17,9 @@ stockRouter.get("/", async (req, res, next) => {
     let where = "s.commerce_id = $1";
     if (q) {
       params.push(`%${q}%`, q);
-      where += ` AND (p.name ILIKE $${params.length - 1} OR p.ean = $${params.length})`;
+      // También la caja, por el EAN de lo que trae adentro: el lector lee una
+      // botella y capaz sólo hay cajas cerradas.
+      where += ` AND (p.name ILIKE $${params.length - 1} OR p.ean = $${params.length} OR e.inferior_ean = $${params.length})`;
     }
     if (lowOnly) where += " AND s.quantity <= s.min_stock";
     /*

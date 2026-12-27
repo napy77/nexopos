@@ -4,8 +4,8 @@
 **Fecha:** 27 de diciembre de 2026.
 **Estado:** hecho y probado en local, con el catálogo simulado. **Sin desplegar.**
 
-Está todo lo que pedían para la web y el backend. La app móvil sigue
-funcionando igual que antes, sin pantallas nuevas.
+Está todo lo que pedían para la web y el backend. La app móvil también tiene las
+pantallas, sin publicar todavía; la versión instalada sigue andando como antes.
 
 ## Qué se hizo y qué no, punto por punto
 
@@ -16,8 +16,8 @@ funcionando igual que antes, sin pantallas nuevas.
 | 3. Desarmar, con vista previa y movimiento | **Hecho.** |
 | 4. Regla automática o manual, en cascada | **Hecho.** |
 | 5. General → rubro → producto | **Hecho**, en Configuración y al ingresar la compra. |
-| 6. Pregunta salteable al ingresar | **Hecho en la web.** Falta en la app móvil. |
-| 7. El mostrador avisa y no frena | **Hecho en la web.** Falta en la app móvil. Sin internet no avisa. |
+| 6. Pregunta salteable al ingresar | **Hecho** en la web y en la app (sin publicar). |
+| 7. El mostrador avisa y no frena | **Hecho** en la web y en la app (sin publicar). Sin internet no avisa. |
 | 8. Alertas por equivalente, desarmar antes que comprar | **Hecho en la web.** |
 | 9. Costo repartido al desarmar | **Hecho.** |
 | Avisar al pasar todo a automático | **Hecho.** |
@@ -133,7 +133,8 @@ El trabajo de NexoPOS para la web está terminado. El orden que proponemos:
 1. Respaldar la base y desplegar NexoPOS. No depende de que NexoB2B despliegue.
 2. NexoB2B despliega el aviso de cambios en presentaciones y corrige factores.
 3. Recién ahí, prender reglas automáticas en los comercios.
-4. Pantallas en la app móvil.
+4. Publicar la app móvil, **después** del paso 1: usa rutas que hoy no están en
+   producción.
 
 ## Lo que conviene saber antes de desplegar
 
@@ -158,13 +159,15 @@ pallet y de caja; venta, reembolso, sobreventa y descuento; pedidos aceptados,
 entregados y cancelados; ERP, CSV y stock compartido; veinte ventas a la vez; y
 las pantallas en el navegador.
 
-**Sin probar:** contra NexoB2B real, con datos de producción y en la app móvil.
+La app se probó en el simulador de iPhone.
+
+**Sin probar:** contra NexoB2B real, con datos de producción, y la app en Android,
+en tablet y escaneando con la cámara.
 
 ## Qué falta
 
-- **App móvil:** las pantallas de desarme, de ingreso con decisiones y el aviso
-  del mostrador. Mientras tanto, ingresar una compra desde la app aplica las
-  reglas y, donde no hay, deja todo como se compró.
+- **Publicar la app móvil.** Mientras tanto, ingresar una compra desde la versión
+  instalada aplica las reglas y, donde no hay, deja todo como se compró.
 - **Decisión de German y Matías** (punto 7 de la revisión): el stock del
   mayorista es independiente por formato. No lo tocamos. En un comercio con
   stock compartido, desarmar acá informa a NexoB2B los dos cambios.

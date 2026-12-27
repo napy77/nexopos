@@ -22,6 +22,9 @@ interface StockItem {
   superior?: Superior | null;
   desarma_en?: { formato: string; inferior: string; contiene: number; inferiorEan: string | null; inferiorCantidad: number } | null;
 }
+/** Agrega o actualiza productos en la lista, sin repetirlos. */
+const sumarItems = (lista: StockItem[], otros: StockItem[]) =>
+  [...new Map([...lista, ...otros].map((i) => [i.product_id, i])).values()];
 interface Customer { id: number; name: string; balance: string }
 interface SaleLine {
   productId: number; name: string; quantity: number;
@@ -130,6 +133,8 @@ export default function VentasPage() {
    */
   const mpVivo = useRef<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  /** Códigos leídos que no entraron en la lista inicial (viene de a 500). */
+  const codigosAparte = useRef(new Set<string>());
   const pagaConRef = useRef<HTMLInputElement>(null);
 
   /*
@@ -156,7 +161,15 @@ export default function VentasPage() {
   }, [recuperada, lines, customerId]);
 
   const loadStock = useCallback(() => {
-    api<StockItem[]>("/api/stock").then(setItems).catch(console.error);
+    api<StockItem[]>("/api/stock")
+      .then(async (lista) => {
+        // Se vuelven a pedir los que se leyeron y quedaron afuera: si no,
+        // refrescar el stock los haría desaparecer del mostrador.
+        const extra = await Promise.all([...codigosAparte.current].map((ean) =>
+          api<StockItem[]>(`/api/stock?q=${encodeURIComponent(ean)}`).catch(() => [])));
+        setItems(sumarItems(lista, extra.flat()));
+      })
+      .catch(console.error);
   }, []);
   const loadCustomers = useCallback(() => {
     api<Customer[]>("/api/customers").then(setCustomers).catch(console.error);
@@ -560,7 +573,7 @@ export default function VentasPage() {
     });
   }
 
-  function onSearchEnter() {
+  async function onSearchEnter() {
     const term = q.trim();
     if (!term) return;
 
@@ -585,15 +598,36 @@ export default function VentasPage() {
 
     // 2. EAN común (buscado en todo el stock, con o sin existencias), o el
     //    único resultado que quedó a la vista
-    const exact = items.find((i) => i.ean === term);
-    const cerrada = exact ? undefined
-      : items.find((i) => i.desarma_en?.inferiorEan === term && Number(i.quantity) >= 1);
+    const buscar = (lista: StockItem[]) => {
+      const exact = lista.find((i) => i.ean === term);
+      return {
+        exact,
+        cerrada: exact ? undefined
+          : lista.find((i) => i.desarma_en?.inferiorEan === term && Number(i.quantity) >= 1),
+      };
+    };
+    // Sólo si sigue lo mismo: mientras se consultaba pudo entrar otro código
+    const vaciar = () => setQ((v) => (v.trim() === term ? "" : v));
+    let { exact, cerrada } = buscar(items);
+    if (!exact && conexion && /^\d{8,14}$/.test(term)) {
+      // En un comercio con más de 500 productos puede estar y no haberse cargado.
+      // El buscador se vacía ya: el lector puede mandar el próximo código antes
+      // de que conteste el servidor.
+      setQ("");
+      const lista = await api<StockItem[]>(`/api/stock?q=${encodeURIComponent(term)}`).catch(() => []);
+      if (lista.length > 0) {
+        codigosAparte.current.add(term);
+        setItems((prev) => sumarItems(prev, lista));
+        ({ exact, cerrada } = buscar(lista));
+      }
+    }
     const target = exact ?? (visible.length === 1 && !cerrada ? visible[0] : null);
     if (target) {
       addLine(target);
-      setQ("");
+      vaciar();
     } else if (cerrada) {
       // Nunca hubo sueltas de éste, pero hay una caja que las trae adentro
+      setError("");
       setDesarmando({
         que: {
           productId: cerrada.product_id, formato: cerrada.desarma_en!.formato, hay: Number(cerrada.quantity),
@@ -602,7 +636,7 @@ export default function VentasPage() {
         },
         cuantas: 1,
       });
-      setQ("");
+      vaciar();
     } else if (/^\d{8,14}$/.test(term)) {
       setError(`El código ${term} no está en tu stock. Cargalo desde Productos → Agregar producto.`);
     }
