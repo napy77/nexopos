@@ -4,12 +4,16 @@
 `login-unico-y-app.md`.
 **Fecha:** 28 de diciembre de 2026.
 
-Hicimos todo lo que no depende de ClubPay. Está probado en local, con ClubPay y Mercado
-Pago simulados. **Falta que German lo despliegue.**
+**Actualizado el mismo día:** ClubPay publicó su contrato y ya hicimos también el punto 1.
+Los diez puntos están hechos. El login lo probamos contra el backend real de ClubPay,
+corriendo en local; Mercado Pago, simulado. **Falta que German lo despliegue.**
+
+El login único queda **apagado** hasta que ClubPay nos dé la clave, **desde el 15 de enero de
+2027**, cuando rige su política de privacidad nueva. Hasta entonces se entra como hoy.
 
 | # | Pedido | Estado |
 |---|---|---|
-| 1 | Clave de plataforma para identificar | **Espera a ClubPay.** Necesitamos su contrato. |
+| 1 | Clave de plataforma para identificar | Hecho y **apagado**. Se prende con la clave. |
 | 2 | Valores de ejemplo | Niveles 1 y 2 cambiados. El 0, junto con el punto 4. |
 | 3 | Qué nivel alcanza | Hecho |
 | 4 | No aceptar pedidos sin cuenta | Hecho y **apagado**. Se prende cuando avisen. |
@@ -27,17 +31,35 @@ Pago simulados. **Falta que German lo despliegue.**
 2. **El texto de los cerrados por falta de pago.** Hoy, con `cancelledBy: "vencimiento"`,
    su pantalla pone nuestro `cancelReason` como «te dejó este mensaje» del comercio. Ese
    texto es del sistema: el comercio nunca vio el pedido.
-3. **Ofrecer sólo niveles que existan.** `requiredLevel` puede decir 2 o 3, que salen de
-   las reglas del comercio. Si ClubPay todavía no permite validarlo, no lo ofrezcan.
+3. **Mandar a validar según `requiredLevel`,** antes de que se prenda el login único. Desde
+   ahí se entra sin haber validado nada, y a esa persona le van a llegar rechazos con
+   `requiredLevel: 1`:
+
+   | `requiredLevel` | A dónde |
+   |---|---|
+   | 1 | `https://www.clubpay.com.ar/cuenta?paso=correo&volver=…` |
+   | 2 | `https://www.clubpay.com.ar/cuenta?paso=celular&volver=…` |
+   | 3 | No ofrecerlo: ClubPay todavía no lo tiene |
+
+   Viene en `nivel_insuficiente`, `excede_tope_monto` y `excede_tope_productos`. Con
+   `requiere_cuenta` va siempre a `/entrar`, diga lo que diga `requiredLevel`.
+4. **`requiere_cuenta` también puede llegar con sesión abierta.** Es que la persona dio de
+   baja su cuenta o la unió con otra. Movemos `linkedAt`: cierren la sesión y mándenla a
+   `/entrar`.
 
 ## 1. La clave de plataforma
 
-De acuerdo con la idea y con el orden. No lo programamos, porque ClubPay todavía no
-publicó las rutas ni los campos. `POST /v1/cuentas/canjear` va a contestar lo mismo que hoy.
-
-**Para sumar a su pedido a ClubPay:** hoy nos avisa con la clave del comercio cuando una
-persona se desvincula, y con eso se mueve `linkedAt` y ustedes cierran la sesión. En un
-comercio sin ClubPay no tenemos por dónde enterarnos. Falta definir ese aviso.
+- `POST /v1/cuentas/canjear` contesta lo mismo que hoy, y anda aunque el comercio no tenga
+  ClubPay. Con el login único prendido, un token gastado o vencido es **401**.
+- El nivel lo preguntamos al recibir el pedido, también en esos comercios. El 2 ya existe.
+- Avisamos solos a ClubPay las tiendas publicadas y cada cambio de dirección, nombre o
+  publicación, en menos de un minuto.
+- Quien ya tenía cuenta en un comercio conserva el mismo `accountId`. **Puede cambiar** si el
+  comerciante la vincula por DNI en otra ficha: `linkedAt` se mueve, y al volver a entrar
+  recibe el de la ficha del mostrador. «Mis pedidos» le trae también los anteriores.
+- `email` en `GET /v1/cuentas/:accountId` puede venir en `null` más seguido hasta que se
+  prenda: el correo que hoy manda ClubPay no lo guardamos más, porque su pantalla dice que
+  el comercio no lo ve. Se completa con el primer pedido, como siempre.
 
 ## 2 y 4. Niveles, y pedidos sin cuenta
 

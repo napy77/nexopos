@@ -8,7 +8,8 @@ import { disponibilidadDe } from "./disponibilidad.js";
 import { PRECIO_EFECTIVO } from "./campanas-precio.js";
 import { disponibilidadMP, aplicarCobro } from "./mercadopago.js";
 import { crearCobroMP, cancelarCobroMP } from "../integrations/clubpay-cobros.js";
-import { reglasDe, identidadDe, evaluarPedido, type Cuenta } from "./reglas-pedidos.js";
+import { reglasDe, identidadDe, evaluarPedido, type Cuenta, type Identidad } from "./reglas-pedidos.js";
+import { cerrarSesionesDe } from "./clubpay-identidad.js";
 import { completarContacto, correoUsable } from "./v1-cuentas.js";
 import { config } from "../config.js";
 
@@ -303,9 +304,10 @@ pedidosRouter.post("/orders", pedidos, async (req, res, next) => {
      */
     const reglas = await reglasDe(commerceId, client);
     const aplicanReglas = reglas.enabled && body.paymentMethod === "efectivo_entrega";
-    const identidad = aplicanReglas
-      ? await identidadDe(comercio.clubpay_api_key ?? null, cuentaPedido)
+    const identidad: Identidad = aplicanReglas
+      ? await identidadDe(commerceId, comercio.clubpay_api_key ?? null, cuentaPedido)
       : { level: null, sinRespuesta: false };
+    if (identidad.cuentaCerrada) await cerrarSesionesDe(client, customerId!);
     const ofreceMP = aplicanReglas && Boolean(comercio.clubpay_pay_enabled)
       && (await disponibilidadMP(commerceId)).tienda;
 

@@ -5,9 +5,12 @@ import { HttpError } from "../middleware/error.js";
 import { requiereClave } from "../middleware/api-key.js";
 import {
   canjearTokenTienda, pedirEmparejamiento, estadoEmparejamiento, asignarNumeroCliente,
-  type SesionTienda,
+  consultarCuenta, vinculacionAceptada, isMockMode,
 } from "../integrations/clubpay.js";
-import { enTransaccion } from "./clubpay-sync.js";
+import { canjearIngreso, identidadUnica } from "../integrations/clubpay-identidad.js";
+import { dejarCuentaSoloEn } from "./clubpay-identidad.js";
+import { recuperarMovimientos } from "./clubpay-outbox.js";
+import { enTransaccion, marcarSync } from "./clubpay-sync.js";
 import { estadoCredito, cicloDe, vencimientoDe } from "./cuenta-corriente.js";
 import { hoy } from "../lib/fechas.js";
 
@@ -23,7 +26,7 @@ import { hoy } from "../lib/fechas.js";
  *   1. la app pide el token           app → ClubPay
  *   2. la app abre la tienda          jure.nexotienda.app/entrar?t=…
  *   3. la tienda canjea               NexoTienda → acá
- *   4. preguntamos de quién es        acá → ClubPay
+ *   4. preguntamos de quién es        acá → ClubPay, con la clave de plataforma
  *   5. vuelve la sesión               { accountId, storeId, displayName }
  *
  * La sesión que sale de acá **no tiene autoridad**: dice qué libreta es y nada
@@ -57,10 +60,9 @@ const canjeSchema = z.object({
   /**
    * De qué tienda es la persona que está entrando.
    *
-   * Hace falta y no es opcional: para preguntarle a ClubPay necesitamos la
-   * clave de ESE comercio, y el token no dice de cuál es —justamente por eso
-   * ClubPay puede validarlo contra la clave—. NexoTienda lo sabe siempre,
-   * porque el canje ocurre en jure.nexotienda.app.
+   * Hace falta y no es opcional: el token vale para UNA tienda y ClubPay lo
+   * comprueba contra ésta. NexoTienda lo sabe siempre, porque el canje ocurre
+   * en jure.nexotienda.app.
    */
   storeId: z.string().min(1),
 });
@@ -76,16 +78,11 @@ cuentasRouter.post("/cuentas/canjear", cuentas, async (req, res, next) => {
       "SELECT clubpay_api_key FROM commerces WHERE id = $1", [commerceId]
     );
     if (!com) throw new HttpError(404, "No existe ese comercio");
-    if (!com.clubpay_api_key) {
-      throw new HttpError(409, "Este comercio todavía no tiene configurado ClubPay.");
-    }
-
-    const apiKey = String(com.clubpay_api_key);
-    const sesion = await canjearTokenTienda(apiKey, body.token);
-    const customerId = sesion.external_id
-      ? idDeRef(sesion.external_id)
-      : await clienteNacidoEnLaTienda(commerceId, apiKey, sesion);
-    if (!Number.isInteger(customerId)) throw new HttpError(502, "ClubPay devolvió una referencia que no entendemos");
+    const apiKey: string | null = com.clubpay_api_key ?? null;
+    const quien = await quienEntra(commerceId, apiKey, body.token);
+    const customerId = quien.vinculo.tipo === "cliente"
+      ? await clienteDelMostrador(commerceId, quien.vinculo.id, quien.accountId)
+      : await clienteNacidoEnLaTienda(commerceId, apiKey, quien);
 
     const { rows: [cliente] } = await pool.query(
       `SELECT id, commerce_id, name, clubpay_status, clubpay_linked_at
@@ -105,15 +102,13 @@ cuentasRouter.post("/cuentas/canjear", cuentas, async (req, res, next) => {
       throw new HttpError(403, "Ese acceso no es de esta tienda");
     }
 
-    // Si ClubPay manda el celular o el correo de la persona, completan la ficha
-    // vacía. Hoy no los manda; cuando los mande, anda sin tocar nada acá.
-    await completarContacto(pool, Number(cliente.id), { phone: sesion.phone, email: sesion.email });
+    await completarContacto(pool, Number(cliente.id), quien.contacto);
 
     await audit(commerceId, "cuenta.canje", "customers", cliente.id);
     res.json({
       accountId: refDeCliente(Number(cliente.id)),
       storeId: String(commerceId),
-      displayName: sesion.persona ?? cliente.name,
+      displayName: quien.persona ?? cliente.name,
       /*
        * Desde cuándo vale el vínculo actual. Es la única revocación que existe
        * en este diseño: la sesión vive en una cookie de un navegador ajeno y no
@@ -128,64 +123,197 @@ cuentasRouter.post("/cuentas/canjear", cuentas, async (req, res, next) => {
   }
 });
 
+/** Qué relación tiene esa cuenta de ClubPay con los clientes de este comercio. */
+type Vinculo =
+  /** Es nuestro CLI-<id> */
+  | { tipo: "cliente"; id: number }
+  /** Está vinculada al comercio, pero sin número: se lo ponemos nosotros */
+  | { tipo: "sin_numero" }
+  /** ClubPay dice que con este comercio no tiene nada, o que es de otro sistema */
+  | { tipo: "ninguno" }
+  /** El comercio no tiene ClubPay: no hay a quién preguntarle */
+  | { tipo: "no_se_sabe" };
+
+interface QuienEntra {
+  accountId: string;
+  persona: string | null;
+  contacto: { phone?: string | null; email?: string | null };
+  vinculo: Vinculo;
+}
+
+function vinculoDe(externalId: string | null): Vinculo {
+  if (!externalId) return { tipo: "sin_numero" };
+  const m = /^CLI-(\d+)$/.exec(externalId);
+  // `ODOO-55`: la libreta la lleva otro sistema. Ese número no se toca.
+  return m ? { tipo: "cliente", id: Number(m[1]) } : { tipo: "ninguno" };
+}
+
+/** Le pregunta a ClubPay de quién es el token. */
+async function quienEntra(commerceId: number, apiKey: string | null, token: string): Promise<QuienEntra> {
+  let rechazo: HttpError | null = null;
+  if (identidadUnica()) {
+    try {
+      const c = await canjearIngreso(commerceId, token);
+      return {
+        accountId: c.account_id, persona: c.persona || null,
+        contacto: { phone: c.phone, email: c.email },
+        vinculo: await vinculoConElComercio(commerceId, apiKey, c.account_id),
+      };
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 0;
+      if (status !== 401 && status !== 404) throw err;
+      /*
+       * 404: ClubPay todavía no conoce la tienda. 401: el token no sirve, o es de
+       * los que se emiten con el comercio y no por la tienda. En los dos casos
+       * puede valer la clave del comercio, si tiene.
+       */
+      rechazo = status === 401
+        ? new HttpError(401, "Ese acceso ya se usó o venció. Volvé a entrar.")
+        : new HttpError(409, "Esta tienda todavía no está registrada en ClubPay. Probá en unos minutos.");
+      if (!apiKey) throw rechazo;
+    }
+  }
+  if (!apiKey && !isMockMode()) {
+    throw new HttpError(409, "Este comercio todavía no tiene configurado ClubPay.");
+  }
+  const s = await canjearTokenTienda(apiKey ?? "", token).catch((err) => {
+    // Si las dos claves lo rechazan, vale lo que dijo la primera: la del comercio
+    // contesta "clave inválida" aunque lo vencido sea el token.
+    throw rechazo && err instanceof HttpError && err.status < 500 ? rechazo : err;
+  });
+  const vinculo = vinculoDe(s.external_id);
+  return {
+    accountId: s.account_id, persona: s.persona ?? null,
+    /*
+     * El correo que llega por acá NO se guarda. La pantalla de ClubPay le dice a
+     * la persona que el comercio no lo ve (su DEC-033), y la ficha la mira el
+     * comerciante. Por la clave de plataforma sí: ahí el texto ya es otro.
+     */
+    contacto: { phone: s.phone },
+    vinculo,
+  };
+}
+
 /**
- * La persona se identificó por primera vez desde la tienda (CR-0003): ClubPay
- * nos manda su cuenta sin número de cliente, y el número lo ponemos nosotros.
+ * El canje único no dice qué cliente nuestro es, sólo la cuenta. Si el comercio
+ * tiene ClubPay se le pregunta con su clave, y no alcanza con mirar nuestra base:
+ * el aviso de una vinculación recién aceptada puede no haber llegado, y crear otra
+ * ficha dejaría a la persona sin ver su libreta.
+ */
+async function vinculoConElComercio(
+  commerceId: number, apiKey: string | null, accountId: string
+): Promise<Vinculo> {
+  if (!apiKey) return { tipo: "no_se_sabe" };
+  try {
+    return vinculoDe((await consultarCuenta(apiKey, accountId)).external_id);
+  } catch (err) {
+    const status = err instanceof HttpError ? err.status : 0;
+    if (status === 404) return { tipo: "ninguno" };
+    console.warn(`[clubpay] comercio ${commerceId}: no se pudo ver el vínculo de ${accountId}:`,
+      err instanceof Error ? err.message : err);
+    // Una clave de comercio mal cargada no puede dejar a nadie sin entrar.
+    if (status >= 400 && status < 500) return { tipo: "no_se_sabe" };
+    // ClubPay caído. Si ya la conocemos, alcanza; si no, mejor que reintente a
+    // crearle una ficha repetida.
+    const { rows } = await pool.query(
+      "SELECT 1 FROM customers WHERE commerce_id = $1 AND clubpay_account_id = $2", [commerceId, accountId]
+    );
+    if (rows[0]) return { tipo: "no_se_sabe" };
+    throw err;
+  }
+}
+
+/** ClubPay ya sabe qué cliente es. Se anota la cuenta si el aviso no llegó. */
+async function clienteDelMostrador(commerceId: number, customerId: number, accountId: string): Promise<number> {
+  await enTransaccion(async (c) => {
+    const { rows: [ficha] } = await c.query(
+      "SELECT clubpay_account_id FROM customers WHERE id = $1 AND commerce_id = $2 FOR UPDATE",
+      [customerId, commerceId]
+    );
+    if (!ficha || ficha.clubpay_account_id === accountId) return;
+    await dejarCuentaSoloEn(c, commerceId, accountId, customerId);
+    await c.query(
+      `UPDATE customers SET clubpay_account_id = $2, clubpay_status = 'vinculada',
+              clubpay_linked_at = now(), clubpay_checked_at = now() WHERE id = $1`,
+      [customerId, accountId]
+    );
+  });
+  return customerId;
+}
+
+/**
+ * La persona se identificó desde la tienda y no es un cliente que ClubPay nos
+ * pueda nombrar: se usa la ficha que ya nació de esa cuenta, o nace una.
  *
  * Nace **sin libreta**. Identificarse con un correo no es que el comercio le
  * fíe: eso lo decide el comerciante después, desde la ficha.
  *
- * Se busca primero por la cuenta de ClubPay, porque el `PUT` del número puede
- * haber fallado en un canje anterior. Pero sólo se reusa una ficha que nació
- * en la tienda. ClubPay reusa la misma cuenta cuando la persona rechazó una
- * vinculación del mostrador —el DNI estaba mal tipeado y la ficha era de otro—,
- * y esa ficha vieja tiene la deuda de otra persona: devolverla le abriría a
- * alguien la libreta de un desconocido. Esa se desasocia y se crea una nueva.
+ * De las que ya existen, sólo se reusa la que nació en la tienda. ClubPay puede
+ * dar la misma cuenta cuando la persona rechazó una vinculación del mostrador
+ * —el DNI estaba mal tipeado y la ficha era de otro—, y esa ficha vieja tiene la
+ * deuda de otra persona: devolverla le abriría a alguien la libreta de un
+ * desconocido. Esa se desasocia y se crea una nueva. La excepción es un comercio
+ * que ya no tiene ClubPay: ahí no hay a quién preguntarle y vale lo que quedó
+ * anotado.
  */
 async function clienteNacidoEnLaTienda(
-  commerceId: number, apiKey: string, sesion: SesionTienda
+  commerceId: number, apiKey: string | null, quien: QuienEntra
 ): Promise<number> {
-  const customerId = await enTransaccion(async (c) => {
+  const { accountId, vinculo } = quien;
+  const vinculada = vinculo.tipo === "sin_numero";
+  const ficha = await enTransaccion(async (c) => {
     // Dos canjes a la vez de la misma persona —doble toque, dos pestañas— no
     // tienen que crear dos fichas.
     await c.query("SELECT pg_advisory_xact_lock(hashtext($1))",
-      [`canje:${commerceId}:${sesion.account_id}`]);
+      [`canje:${commerceId}:${accountId}`]);
 
     const { rows: [previa] } = await c.query(
-      `SELECT id, origen FROM customers WHERE commerce_id = $1 AND clubpay_account_id = $2`,
-      [commerceId, sesion.account_id]
+      `SELECT id, origen, clubpay_status FROM customers WHERE commerce_id = $1 AND clubpay_account_id = $2`,
+      [commerceId, accountId]
     );
-    if (previa?.origen === "tienda") return Number(previa.id);
-    if (previa) {
-      await c.query(
-        `UPDATE customers SET clubpay_account_id = NULL, clubpay_linked_at = now() WHERE id = $1`,
-        [previa.id]
-      );
-      console.warn(`[clubpay] ${sesion.account_id} volvió sin número: CLI-${previa.id} deja de ser suyo`);
+    if (previa && (previa.origen === "tienda"
+      || (vinculo.tipo === "no_se_sabe" && vinculacionAceptada(previa.clubpay_status)))) {
+      return { id: Number(previa.id), aceptada: vinculacionAceptada(previa.clubpay_status) };
     }
 
+    /*
+     * `vinculada` es que ClubPay le muestra esta cuenta corriente a la persona, y
+     * con eso salen movimientos y resúmenes. Haber entrado a la tienda no es eso:
+     * si el comercio no la vinculó, queda sin estado y se le puede proponer.
+     */
     const { rows: [nuevo] } = await c.query(
-      `INSERT INTO customers (commerce_id, name, libreta_activa, origen,
-                              clubpay_status, clubpay_account_id, clubpay_linked_at, clubpay_checked_at)
-       VALUES ($1, $2, false, 'tienda', 'vinculada', $3, now(), now()) RETURNING id`,
-      [commerceId, sesion.persona?.trim() || "Cliente de la tienda", sesion.account_id]
+      `INSERT INTO customers (commerce_id, name, libreta_activa, origen, clubpay_status, clubpay_linked_at)
+       VALUES ($1, $2, false, 'tienda', $3, now()) RETURNING id`,
+      [commerceId, quien.persona?.trim() || "Cliente de la tienda", vinculada ? "vinculada" : null]
     );
-    return Number(nuevo.id);
+    if (previa) await dejarCuentaSoloEn(c, commerceId, accountId, Number(nuevo.id));
+    await c.query("UPDATE customers SET clubpay_account_id = $2, clubpay_checked_at = now() WHERE id = $1",
+      [nuevo.id, accountId]);
+    return { id: Number(nuevo.id), aceptada: vinculada };
   });
 
   /*
    * El número va después de la transacción y su falla no corta el canje: la
    * ficha ya existe acá, y el próximo canje la encuentra por la cuenta y
-   * vuelve a intentar. Mientras tanto ClubPay no tiene con qué emparejar
-   * movimientos, pero una ficha sin libreta no tiene movimientos que mandar.
+   * vuelve a intentar.
    */
-  try {
-    await asignarNumeroCliente(apiKey, sesion.account_id, refDeCliente(customerId));
-  } catch (err) {
-    console.warn(`[clubpay] no se pudo asignar CLI-${customerId} a ${sesion.account_id}:`,
-      err instanceof Error ? err.message : err);
+  if (vinculada) {
+    try {
+      await asignarNumeroCliente(apiKey ?? "", accountId, refDeCliente(ficha.id));
+      // Entró a la tienda antes de que el comercio la vinculara: recién ahora
+      // ClubPay tiene dónde anotar lo que ya se le vendió.
+      if (!ficha.aceptada) {
+        await pool.query("UPDATE customers SET clubpay_status = 'vinculada', clubpay_checked_at = now() WHERE id = $1",
+          [ficha.id]);
+        await marcarSync(pool, "libreta", commerceId, ficha.id);
+        await recuperarMovimientos(commerceId, ficha.id);
+      }
+    } catch (err) {
+      console.warn(`[clubpay] no se pudo asignar CLI-${ficha.id} a ${accountId}:`,
+        err instanceof Error ? err.message : err);
+    }
   }
-  return customerId;
+  return ficha.id;
 }
 
 /**
@@ -210,7 +338,10 @@ export async function completarContacto(
   customerId: number, datos: { phone?: string | null; email?: string | null }
 ): Promise<void> {
   const phone = String(datos.phone ?? "").trim().slice(0, 40) || null;
-  const email = correoUsable(datos.email);
+  // El de reenvío de Apple no se guarda: después no dejaría entrar al verdadero,
+  // porque acá nunca se pisa uno que ya está.
+  const correo = correoUsable(datos.email);
+  const email = correo?.endsWith("@privaterelay.appleid.com") ? null : correo;
   if (!phone && !email) return;
   await db.query(
     `UPDATE customers
@@ -328,7 +459,7 @@ const listaSchema = z.object({
  *
  * «Mis pedidos», del más nuevo al más viejo. Sólo los de ese comercio, y sólo los
  * que hizo ESTA cuenta de ClubPay: la misma ficha pudo estar vinculada antes a
- * otra persona. Trae también los que faltan pagar, que el comerciante no ve.
+ * otra persona, y la misma persona pudo comprar antes con otra ficha. Trae también los que faltan pagar, que el comerciante no ve.
  */
 cuentasRouter.get("/cuentas/:accountId/pedidos", cuentas, async (req, res, next) => {
   try {
@@ -344,10 +475,10 @@ cuentasRouter.get("/cuentas/:accountId/pedidos", cuentas, async (req, res, next)
     const { rows } = await pool.query(
       `SELECT id, code, created_at, status, payment_method, payment_status, total, slot_kind, slot_label
          FROM orders
-        WHERE commerce_id = $1 AND customer_id = $2 AND clubpay_account_id = $3
-          AND ($4::bigint IS NULL OR id < $4::bigint)
-        ORDER BY id DESC LIMIT $5`,
-      [storeId, customerId, cliente.clubpay_account_id, cursor ?? null, limit + 1]
+        WHERE commerce_id = $1 AND clubpay_account_id = $2
+          AND ($3::bigint IS NULL OR id < $3::bigint)
+        ORDER BY id DESC LIMIT $4`,
+      [storeId, cliente.clubpay_account_id, cursor ?? null, limit + 1]
     );
     const pagina = rows.slice(0, limit);
     res.json({

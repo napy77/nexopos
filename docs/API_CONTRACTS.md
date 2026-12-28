@@ -110,6 +110,8 @@ pisar nunca lo que ya tiene.
 pregunta a ClubPay** en ese momento (la tienda no lo manda). Mercado Pago y la
 libreta no pasan por estas reglas. Quien el comerciante dio de alta en el
 mostrador cuenta como nivel 3 y no tiene revisión ni requisito de retiros.
+Con cualquier forma de pago evaluada por estas reglas, si ClubPay dice que la cuenta ya no
+existe el rechazo es `requiere_cuenta`: hay que volver a entrar.
 `GET /v1/stores/:slug` y `/v1/hosts/:sub` publican `orderRules`
 (`{ enabled: false }` si están apagadas). El pedido trae
 `review: { reason }` mientras está `recibido` y el comerciante tiene que
@@ -146,11 +148,13 @@ GET  /v1/cuentas/:accountId?storeId=
       currentPeriod: { from, to, dueDate }, linkedAt }
 ```
 
-- **`storeId` es obligatorio en el canje.** Sin él no sabemos con qué clave de
-  ClubPay preguntar.
+- **`storeId` es obligatorio en el canje.** El token vale para una sola tienda.
+- **No hace falta que el comercio tenga ClubPay** cuando está cargada
+  `CLUBPAY_IDENTITY_KEY` (DEC-029). Un token gastado o vencido contesta **401**.
 - **Una persona que entra por primera vez desde la tienda** (CR-0003) llega de
-  ClubPay sin número de cliente: el canje le crea la ficha **sin libreta**, le
-  pone su `CLI-<n>` en ClubPay y contesta igual que siempre.
+  ClubPay sin número de cliente: el canje le crea la ficha **sin libreta** y
+  contesta igual que siempre. Entrar no es vincular: si el comercio después le abre la
+  libreta, para que la vea en ClubPay hace falta el DNI y que acepte.
 - **`linkedAt` es la única revocación que existe.** Se mueve cuando el vínculo
   cambia de estado o de cuenta, y **no** en una consulta de rutina. NexoTienda
   guarda el valor al abrir la sesión y lo compara contra el actual: si cambió,
@@ -165,7 +169,8 @@ GET  /v1/cuentas/:accountId?storeId=
   comercio, o `null` (nunca `""`; el correo en minúsculas). Sirven para
   precargar el carrito; nadie los verificó. La ficha vacía se completa con el
   `contact` del primer pedido que trae `accountId`, y con lo que ClubPay mande
-  en el canje (`phone`, `email`: pedido, todavía no lo manda). **Nunca se pisa
+  en el canje. El correo, sólo por el login único: el del canje viejo no se
+  guarda, porque ClubPay le dice a la persona que el comercio no lo ve. **Nunca se pisa
   lo que la ficha ya tiene**: cuál vale lo decide el comercio.
 - **No existe `vinculo_ambiguo`.** El `external_id` es el id de la fila, dos
   fichas duplicadas son dos filas y sólo una está vinculada: el canje resuelve

@@ -7,6 +7,7 @@ import { sesionAbierta } from "./caja.js";
 import { periodoAbierto, imputarPago } from "./cuenta-corriente.js";
 import { recuperarMovimientos } from "./clubpay-outbox.js";
 import { marcarSync, enTransaccion } from "./clubpay-sync.js";
+import { dejarCuentaSoloEn } from "./clubpay-identidad.js";
 import QRCode from "qrcode";
 import { procesarAvisoCobro, olvidarEstadoMP } from "./mercadopago.js";
 import { randomUUID } from "node:crypto";
@@ -382,7 +383,11 @@ clubpayWebhookRouter.post("/vinculacion", async (req, res, next) => {
     const customerId = Number(body.external_id.replace(/^CLI-/, ""));
     if (!Number.isInteger(customerId)) throw new HttpError(400, "external_id inválido");
 
-    const { rows } = await pool.query(
+    const { rows } = await enTransaccion(async (c) => {
+      if (body.account_id && body.status === "vinculada") {
+        await dejarCuentaSoloEn(c, commerceId, body.account_id, customerId);
+      }
+      return c.query(
       /*
        * `clubpay_linked_at` se mueve cada vez que el vínculo cambia de estado o
        * de cuenta. Es la única revocación de la sesión de tienda: vive en una
@@ -400,7 +405,8 @@ clubpayWebhookRouter.post("/vinculacion", async (req, res, next) => {
         WHERE id = $1 AND commerce_id = $2
         RETURNING id`,
       [customerId, commerceId, body.status, body.account_id ?? null]
-    );
+      );
+    });
     if (!rows[0]) throw new HttpError(404, "Cliente no encontrado");
 
     // Aceptó: lo que se le vendió mientras esperábamos no se había encolado,

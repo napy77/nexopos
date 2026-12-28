@@ -132,6 +132,8 @@ Nombres y para qué sirven. Los valores están en el servidor.
 | `CLUBPAY_API_URL` | modo demo. **El QR lleva una URL falsa que la app no abre.** |
 | `MERCADOPAGO_SIMULADOR` | apagado. Con `on` **y** sin `CLUBPAY_API_URL`, simula los cobros con Mercado Pago. **Nunca en producción.** |
 | `NEXOPOS_PUBLIC_URL` | `http://localhost:PORT`. Sólo lo usa el simulador para el link del checkout. |
+| `CLUBPAY_IDENTITY_KEY` | se entra a cada tienda con la clave de su comercio, y donde no hay, no se entra. Cargarla activa el login único (**no antes del 15/01/2027**) |
+| `TIENDA_EXIGE_CUENTA` | apagado: se aceptan pedidos sin cuenta. `on` sólo cuando NexoTienda pida login siempre |
 | `CLUBPAY_STATEMENTS` | los resúmenes quedan retenidos en la cola (default) |
 | `NEXOPOS_PLATFORM_KEY` | los endpoints de plataforma devuelven **503** |
 | `NEXOTIENDA_KEY_CATALOGO` / `_PEDIDOS` / `_CUENTAS` | esa capacidad queda cerrada |

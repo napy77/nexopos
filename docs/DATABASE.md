@@ -131,7 +131,8 @@ El pedido de la tienda. Estados: `recibido`, `aceptado`, `listo`, `en_camino`,
 anónimos: es a donde van a ir el ticket y los avisos cuando se manden.
 `idempotency_key`/`idempotency_hash` (054) son la clave de repetición de la tienda.
 `clubpay_account_id` (054) es la cuenta que lo hizo: la ficha se puede vincular después a
-otra persona. NULL en los anteriores al vínculo vigente.
+otra persona, y la misma persona puede tener dos fichas (compró por la tienda y después la
+vincularon en el mostrador). NULL en los anteriores al vínculo vigente.
 
 ### `mp_cobros`
 Cada cobro con Mercado Pago pedido a ClubPay, del mostrador o de la tienda.
@@ -151,6 +152,10 @@ se conserva para poder entender campañas viejas.
 Las reglas de margen. `nivel` es `global`, `pasillo`, `rubro`, `subrubro` o
 `producto`; `clave` es el **nombre** de la taxonomía (o el id del producto).
 Nombre y no id porque la importación de catálogo propio guarda nombres.
+
+### `clubpay_tiendas` (055)
+Lo último que ClubPay aceptó de cada tienda, para el login único. No es una cola: se
+compara contra `commerces` y se manda lo que cambió.
 
 ### Colas
 `clubpay_outbox`, `webhook_outbox`, `b2b_stock_outbox` — misma forma: payload,

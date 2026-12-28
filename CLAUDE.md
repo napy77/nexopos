@@ -33,9 +33,9 @@ login es la cuenta de NexoB2B.
 backend/src/
   index.ts          monta todas las rutas — el mapa del sistema
   config.ts         variables de entorno, con el porqué de cada default
-  migrations/       001..054, numeradas, se aplican al arrancar
+  migrations/       001..055, numeradas, se aplican al arrancar
   modules/          un archivo por área (ventas, stock, campañas, …)
-  integrations/     nexob2b.ts y clubpay.ts: todo lo que sale por red
+  integrations/     nexob2b.ts, clubpay.ts, clubpay-identidad.ts: todo lo que sale por red
   middleware/       auth (JWT), api-key (NexoTienda), erp-key, error
   lib/              fechas, slug, identidad
 frontend/app/
@@ -51,6 +51,7 @@ Arrancan en `index.ts` y trabajan en segundo plano:
 | Servicio | Qué hace |
 |---|---|
 | `clubpay-outbox` | Movimientos de cuenta corriente hacia ClubPay, con reintentos. |
+| `avisarTiendas` | Le avisa a ClubPay las tiendas que cambiaron (login único). Sólo con `CLUBPAY_IDENTITY_KEY`. |
 | `webhooks` | Avisos de cambio de estado de pedido hacia NexoTienda. |
 | `b2b-stock` | Avisos de stock hacia NexoB2B (sólo si el comercio lo prendió). |
 | `fichas` | Trae del catálogo maestro las fichas corregidas, cada hora. |

@@ -3,7 +3,8 @@ import { pool } from "../db.js";
 import { HttpError } from "../middleware/error.js";
 import { config } from "../config.js";
 import { statementId } from "./cuenta-corriente.js";
-import { despacharSync, marcarSync } from "./clubpay-sync.js";
+import { despacharSync, marcarSync, enTransaccion } from "./clubpay-sync.js";
+import { avisarTiendas, dejarCuentaSoloEn } from "./clubpay-identidad.js";
 import {
   aCentavos,
   empujarMovimiento,
@@ -168,6 +169,7 @@ export function iniciarOutbox(): void {
   setInterval(() => {
     despacharPendientes().catch((err) => console.error("[clubpay] outbox:", err));
     despacharSync().catch((err) => console.error("[clubpay] tienda y libretas:", err));
+    avisarTiendas().catch((err) => console.error("[clubpay] tiendas para el login:", err));
   }, 15_000).unref();
 
   // Y cada minuto se fija si alguno de los que estaban esperando ya aceptó.
@@ -250,7 +252,11 @@ export async function refrescarVinculacion(
      * vida de la relación —cuando se propone— que es lo que dice el acuerdo.
      */
     const r = await consultarVinculacion(cliente.clubpay_api_key ?? "", `CLI-${customerId}`);
-    await pool.query(
+    await enTransaccion(async (c) => {
+      if (r.account_id && vinculacionAceptada(r.status)) {
+        await dejarCuentaSoloEn(c, commerceId, r.account_id, customerId);
+      }
+      await c.query(
       // Igual que en el webhook: la marca sólo se mueve si el vínculo cambió.
       `UPDATE customers SET clubpay_status = $1, clubpay_checked_at = now(),
               clubpay_account_id = COALESCE($3, clubpay_account_id),
@@ -260,7 +266,8 @@ export async function refrescarVinculacion(
                 THEN now() ELSE clubpay_linked_at END
         WHERE id = $2`,
       [r.status, customerId, r.account_id ?? null]
-    );
+      );
+    });
     // Recién aceptada: lo que se vendió mientras esperábamos no se había
     // encolado, y sin esto no lo vería nunca.
     if (!vinculacionAceptada(cliente.clubpay_status) && vinculacionAceptada(r.status)) {

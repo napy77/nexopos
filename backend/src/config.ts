@@ -78,6 +78,12 @@ export const config = {
     // Vacío → modo mock, con socios de prueba para el mostrador
     apiUrl: process.env.CLUBPAY_API_URL || "",
     /**
+     * La clave de identidad: una sola para todas las tiendas, sólo para el login
+     * (integrations/clubpay-identidad.ts). Vacía, se entra con la clave de cada
+     * comercio, como hasta ahora. Cargarla es lo que activa el login único.
+     */
+    identityKey: process.env.CLUBPAY_IDENTITY_KEY || "",
+    /**
      * Los resúmenes de cuenta corriente arrancan retenidos, y se sueltan
      * poniendo esto en "on".
      *

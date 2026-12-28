@@ -379,9 +379,11 @@ function ClubPayVinculo({
     }
   }
 
-  // Entró desde la tienda: el vínculo lo hizo la persona en ClubPay, sin DNI.
-  // No hay nada que proponer ni que volver a preguntar.
-  if (cliente.origen === "tienda") {
+  // Entró desde la tienda, y con eso alcanza para comprar. Si además le abriste
+  // la libreta y ClubPay todavía no la conoce, sigue el camino de siempre: DNI,
+  // propuesta y que la persona acepte.
+  const aceptada = cliente.clubpay_status === "vinculada" || cliente.clubpay_status === "aceptada";
+  if (cliente.origen === "tienda" && (aceptada || !cliente.libreta_activa)) {
     return (
       <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 12px", flexWrap: "wrap" }}>
         <span className="badge ok">Entró con ClubPay</span>

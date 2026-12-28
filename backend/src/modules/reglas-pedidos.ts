@@ -5,6 +5,8 @@ import { pool, audit } from "../db.js";
 import { HttpError } from "../middleware/error.js";
 import { config } from "../config.js";
 import { consultarCuenta } from "../integrations/clubpay.js";
+import { consultarCuentaUnica, identidadUnica } from "../integrations/clubpay-identidad.js";
+import { tiendaAvisada } from "./clubpay-identidad.js";
 import { enTransaccion } from "./clubpay-sync.js";
 
 /**
@@ -134,6 +136,8 @@ export interface Identidad {
   level: number | null;
   /** ClubPay no contestó: el pedido entra igual, marcado para revisar */
   sinRespuesta: boolean;
+  /** ClubPay dice que esa cuenta ya no existe: tiene que volver a entrar */
+  cuentaCerrada?: boolean;
 }
 
 /**
@@ -144,18 +148,38 @@ export interface Identidad {
  * Se pregunta ANTES de abrir la transacción del pedido, para no tener filas
  * tomadas mientras esperamos la red.
  */
-export async function identidadDe(apiKey: string | null, cuenta: Cuenta | null): Promise<Identidad> {
+export async function identidadDe(
+  commerceId: number, apiKey: string | null, cuenta: Cuenta | null
+): Promise<Identidad> {
   if (!cuenta) return { level: null, sinRespuesta: false };
   // Alguien que el comerciante dio de alta en el mostrador lo conoce en
   // persona, que es más que un DNI con foto.
   if (cuenta.origen === "mostrador") return { level: 3, sinRespuesta: false };
-  if (!cuenta.clubpayAccountId || !apiKey) return { level: 0, sinRespuesta: false };
+  if (!cuenta.clubpayAccountId || (!apiKey && !identidadUnica())) return { level: 0, sinRespuesta: false };
+  const es404 = (err: unknown): boolean => err instanceof HttpError && err.status === 404;
+  const accountId = cuenta.clubpayAccountId;
+  // Primero la clave de plataforma: es la única que conoce el nivel 2, y anda en
+  // comercios sin ClubPay. La del comercio queda para lo que ella no encuentre.
+  const preguntas = [
+    ...(identidadUnica() ? [() => consultarCuentaUnica(commerceId, accountId)] : []),
+    ...(apiKey ? [() => consultarCuenta(apiKey, accountId)] : []),
+  ];
   try {
-    const c = await consultarCuenta(apiKey, cuenta.clubpayAccountId);
-    return { level: Number(c.verification_level) || 0, sinRespuesta: false };
+    for (const preguntar of preguntas) {
+      try {
+        const c = await preguntar();
+        return { level: Number(c.verification_level) || 0, sinRespuesta: false };
+      } catch (err) {
+        if (!es404(err)) throw err;
+      }
+    }
+    // Nadie la conoce: para este comercio, nadie verificado. Y si ClubPay ya
+    // tiene la tienda, su 404 quiere decir que la cuenta no existe más.
+    return {
+      level: 0, sinRespuesta: false,
+      cuentaCerrada: identidadUnica() && await tiendaAvisada(pool, commerceId),
+    };
   } catch (err) {
-    // Desvinculada, o de otro comercio: para este comercio, nadie verificado.
-    if (err instanceof HttpError && err.status === 404) return { level: 0, sinRespuesta: false };
     // ClubPay no contestó. Perder la venta por un problema de red es peor que
     // pedirle al comerciante que la mire: entra con el nivel 1, marcada.
     console.warn("[reglas] no se pudo preguntar el nivel a ClubPay:", err instanceof Error ? err.message : err);

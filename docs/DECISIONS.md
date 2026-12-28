@@ -458,3 +458,21 @@ Devolver la plata sola le haría perder la venta sin que nadie se entere.
 **Consecuencias.** `cancelado` deja de ser final cuando `cancelled_by = 'vencimiento'`. La
 condición de qué ve el comercio vive en un solo lugar: `LE_LLEGO_AL_COMERCIO`, en
 `modules/pedidos.ts`. Toda consulta nueva de pedidos para el comercio la tiene que usar.
+
+## DEC-029 · Entrar a la tienda no depende del comercio, y no es vincular la libreta
+
+**Fecha:** 28 de diciembre de 2026 · **Estado:** vigente, apagado hasta tener la clave
+
+**Decisión.** Con `CLUBPAY_IDENTITY_KEY`, cualquiera con cuenta de ClubPay entra en cualquier
+tienda (decidido por German; pedido de NexoTienda, contrato de ClubPay). La clave de cada
+comercio queda para QR, descuentos, cobros y libreta, y como respaldo del login.
+
+**Consecuencias.**
+- Quien entra por la tienda tiene ficha con `clubpay_status` NULL, salvo que ClubPay ya la
+  tuviera vinculada con el comercio. Con `vinculada` saldrían movimientos de una libreta que
+  ClubPay no conoce.
+- Una cuenta de ClubPay vive en una sola ficha por comercio. Si el comerciante vincula a la
+  persona en otra, la cuenta se muda (`dejarCuentaSoloEn`) con el bloqueo; los saldos no se
+  juntan.
+- El correo del canje viejo ya no se guarda en la ficha, porque ClubPay le promete a la
+  persona que el comercio no lo ve. El del login único sí, con la política del 15/01/2027.

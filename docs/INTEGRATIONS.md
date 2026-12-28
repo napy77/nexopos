@@ -233,6 +233,24 @@ puede tener una clave por comercio**: por eso la autenticación es por capacidad
 - **Estado:** construido y probado contra un ClubPay falso. ClubPay tiene las
   rutas hechas, sin desplegar al 13/10.
 
+### Login único (DEC-029)
+- **Dirección:** NexoPOS → ClubPay, con `CLUBPAY_IDENTITY_KEY` (`Authorization: Bearer`).
+  Una sola clave para todas las tiendas; sólo identifica.
+- **Métodos:** `PUT /identidad/tiendas/:id`, `POST /identidad/ingresos`,
+  `GET /identidad/tiendas/:id/cuentas/:account_id`. El id de la tienda es `commerces.id`.
+- **Contrato:** `respuesta-cuenta-unica.md` de ClubPay.
+- **Reglas:** el canje no trae el número de cliente. Si el comercio tiene ClubPay se
+  pregunta con su clave (`GET /pos/accounts/…`), para no abrir una ficha repetida. Si la
+  clave nueva no sirve para un token (tienda sin avisar, token viejo), se prueba con la
+  del comercio.
+- **404 al consultar** en una tienda ya avisada: la cuenta no existe más. El pedido se
+  rechaza con `requiere_cuenta` y se mueve `linkedAt`, para que la tienda cierre la sesión.
+- **Tiendas:** `clubpay_tiendas` guarda lo último que ClubPay aceptó y se manda lo que
+  difiere. Un 409 es una dirección que ClubPay tiene con otra tienda: queda en
+  `ultimo_error` y reintenta cada hora.
+- **Estado:** probado contra el backend real de ClubPay corriendo en local. Apagado hasta
+  tener la clave.
+
 ### Emparejar dos pantallas — **pendiente de ClubPay**
 - **Método esperado:** `POST /pos/tienda/emparejar`, `GET …/:request_id`
 - **Estado:** nuestra mitad construida; la de ellos no existe todavía
