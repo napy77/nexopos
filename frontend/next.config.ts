@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // No usamos next/image. Apagado, /_next/image contesta 404 y no queda abierto a
+  // cualquiera un procesador de imágenes que ya tuvo ejecución remota (GHSA-2464-fhr4-w9xw).
+  images: { unoptimized: true },
   async headers() {
     // /entrar llega con un código de un solo uso en la URL: ningún recurso
     // que cargue esa página tiene que recibirlo en el Referer.
