@@ -441,3 +441,20 @@ alícuota, su venta va aparte: no se supone 21.
 
 **Motivo.** El IVA nunca es ganancia (German). La primera versión lo descontaba sólo
 con la opción prendida, y una opción para calcular precios cambiaba la ganancia.
+
+---
+
+## DEC-028 · Un pedido de Mercado Pago le llega al comercio cuando se paga
+
+**Fecha:** 28 de diciembre de 2026 · **Estado:** vigente
+
+**Decisión.** Sin pago, el pedido no se terminó de enviar (German). El comercio no lo ve
+en ningún lado y se cierra solo a las dos horas del último intento. Si el pago llega
+después, se reabre como nuevo en vez de devolverse.
+
+**Motivo.** El comercio nunca lo vio ni lo rechazó, y el comprador pagó porque lo quiere.
+Devolver la plata sola le haría perder la venta sin que nadie se entere.
+
+**Consecuencias.** `cancelado` deja de ser final cuando `cancelled_by = 'vencimiento'`. La
+condición de qué ve el comercio vive en un solo lugar: `LE_LLEGO_AL_COMERCIO`, en
+`modules/pedidos.ts`. Toda consulta nueva de pedidos para el comercio la tiene que usar.

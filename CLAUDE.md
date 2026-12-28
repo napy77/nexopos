@@ -33,7 +33,7 @@ login es la cuenta de NexoB2B.
 backend/src/
   index.ts          monta todas las rutas — el mapa del sistema
   config.ts         variables de entorno, con el porqué de cada default
-  migrations/       001..053, numeradas, se aplican al arrancar
+  migrations/       001..054, numeradas, se aplican al arrancar
   modules/          un archivo por área (ventas, stock, campañas, …)
   integrations/     nexob2b.ts y clubpay.ts: todo lo que sale por red
   middleware/       auth (JWT), api-key (NexoTienda), erp-key, error
@@ -54,6 +54,7 @@ Arrancan en `index.ts` y trabajan en segundo plano:
 | `webhooks` | Avisos de cambio de estado de pedido hacia NexoTienda. |
 | `b2b-stock` | Avisos de stock hacia NexoB2B (sólo si el comercio lo prendió). |
 | `fichas` | Trae del catálogo maestro las fichas corregidas, cada hora. |
+| `iniciarCierreDeImpagos` | Cierra los pedidos de Mercado Pago que nadie pagó, cada 5 min. |
 | `refreshProductTaxonomy` | Nombres de pasillo/rubro/subrubro, cada 12 h. |
 
 ## Reglas que no se rompen

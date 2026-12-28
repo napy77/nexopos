@@ -500,6 +500,17 @@ v1Router.get("/stores/:storeId/pasillos", catalogo, async (req, res, next) => {
  * `total` cuenta DESPUÉS de todos los filtros, el de stock incluido: prometer
  * 214 y entregar 180 es peor que decir 180.
  */
+/**
+ * Las formas en que un lector puede devolver el mismo código. El de 12 dígitos
+ * (UPC) y el de 13 con un cero adelante son el mismo, y el iPhone siempre lee el
+ * segundo aunque en la ficha esté cargado el primero.
+ */
+function codigosDe(ean: string): string[] {
+  if (/^\d{12}$/.test(ean)) return [ean, `0${ean}`];
+  if (/^0\d{12}$/.test(ean)) return [ean, ean.slice(1)];
+  return [ean];
+}
+
 v1Router.get("/stores/:storeId/products", catalogo, async (req, res, next) => {
   try {
     const storeId = String(Number(req.params.storeId));
@@ -507,8 +518,10 @@ v1Router.get("/stores/:storeId/products", catalogo, async (req, res, next) => {
     const pasillo = String(req.query.pasillo ?? "").trim();
     const sub = String(req.query.sub ?? "").trim();
     const ids = String(req.query.ids ?? "").trim();
+    // Escanear: el código exacto, no una búsqueda. No se registra como búsqueda.
+    const ean = String(req.query.ean ?? "").trim();
     const tieneFiltros = Boolean(
-      q || pasillo || sub || ids ||
+      q || req.query.ean !== undefined || pasillo || sub || ids ||
       req.query.limit !== undefined || req.query.offset !== undefined
     );
 
@@ -549,6 +562,10 @@ v1Router.get("/stores/:storeId/products", catalogo, async (req, res, next) => {
     if (ids) {
       params.push(pedidos.length > 0 ? pedidos : [0]);
       where += ` AND p.id = ANY($${params.length}::bigint[])`;
+    }
+    if (req.query.ean !== undefined) {
+      params.push(codigosDe(ean));
+      where += ` AND p.ean = ANY($${params.length}::text[])`;
     }
     if (q) {
       params.push(`%${q}%`);
@@ -624,6 +641,29 @@ v1Router.get("/stores/:storeId/products/:id", catalogo, async (req, res, next) =
   }
 });
 
+/**
+ * GET /v1/towns — los pueblos que tienen al menos un comercio para mostrar.
+ *
+ * `storeCount` cuenta lo mismo que devuelve /v1/towns/:slug/stores: un pueblo
+ * sin nadie que haya aceptado aparecer no viene, porque se abriría vacío.
+ */
+v1Router.get("/towns", catalogo, async (_req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT r.slug, r.name, r.province, COUNT(*)::int AS stores
+         FROM regions r
+         JOIN commerce_regions cr ON cr.region_slug = r.slug AND cr.aparece
+         JOIN commerces c ON c.id = cr.commerce_id AND c.slug IS NOT NULL
+        GROUP BY r.slug ORDER BY r.name, r.province`
+    );
+    res.json(rows.map((r) => ({
+      slug: r.slug, name: r.name, province: r.province || null, storeCount: r.stores,
+    })));
+  } catch (err) {
+    next(err);
+  }
+});
+
 /** GET /v1/towns/:townSlug/stores — los que eligieron aparecer */
 v1Router.get("/towns/:townSlug/stores", catalogo, async (req, res, next) => {
   try {
@@ -641,7 +681,8 @@ v1Router.get("/towns/:townSlug/stores", catalogo, async (req, res, next) => {
 });
 
 /**
- * GET /v1/towns/:townSlug/search?q= — buscar en el pueblo
+ * GET /v1/towns/:townSlug/search?q= — buscar en el pueblo, o `?ean=` para el
+ * código exacto que leyó el teléfono
  *
  * `exhaustive: false` siempre, y no es un detalle: **nunca podemos afirmar que
  * nadie tiene algo.** La respuesta vacía es "no lo encontramos cargado", no
@@ -650,7 +691,8 @@ v1Router.get("/towns/:townSlug/stores", catalogo, async (req, res, next) => {
 v1Router.get("/towns/:townSlug/search", catalogo, async (req, res, next) => {
   try {
     const town = String(req.params.townSlug).toLowerCase();
-    const q = String(req.query.q ?? "").trim();
+    const ean = String(req.query.ean ?? "").trim();
+    const q = ean || String(req.query.q ?? "").trim();
     if (q.length < 2) {
       res.json({ query: q, hits: [], exhaustive: false });
       return;
@@ -661,9 +703,9 @@ v1Router.get("/towns/:townSlug/search", catalogo, async (req, res, next) => {
          AND s.commerce_id IN (
            SELECT cr.commerce_id FROM commerce_regions cr
             WHERE cr.region_slug = $1 AND cr.aparece)
-         AND (p.name ILIKE $2 OR p.brand ILIKE $2)
+         AND ${ean ? "p.ean = ANY($2::text[])" : "(p.name ILIKE $2 OR p.brand ILIKE $2)"}
        ORDER BY p.name LIMIT 60`,
-      [town, `%${q}%`]
+      [town, ean ? codigosDe(ean) : `%${q}%`]
     );
 
     const porComercio = new Map<number, Record<string, unknown>>();

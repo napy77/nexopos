@@ -15,6 +15,13 @@ import { config } from "../config.js";
 /** 1min, 5min, 15min, 1h, y de ahí cada 6h */
 const esperaMinutos = (intentos: number): number => [1, 5, 15, 60][intentos] ?? 360;
 const MAX_INTENTOS = 12;
+/**
+ * Un aviso más viejo que esto ya no sale. Los doce intentos entran en dos días y
+ * pico, así que sólo alcanza a los que se juntaron mientras la tienda no tenía
+ * dónde recibirlos: contarle hoy a alguien que en septiembre le aceptaron un
+ * pedido no le sirve a nadie. Quedan en la tabla, sin mandar.
+ */
+const VIGENCIA = "3 days";
 
 export type EventoPedido =
   | "order.aceptado" | "order.listo" | "order.en_camino"
@@ -53,8 +60,9 @@ export async function despacharWebhooks(): Promise<number> {
   const { rows } = await pool.query(
     `SELECT id, payload, intentos FROM webhook_outbox
       WHERE enviado_at IS NULL AND intentos < $1 AND proximo_intento <= now()
+        AND created_at > now() - $2::interval
       ORDER BY id LIMIT 50`,
-    [MAX_INTENTOS]
+    [MAX_INTENTOS, VIGENCIA]
   );
 
   let enviados = 0;

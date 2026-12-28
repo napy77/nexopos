@@ -129,6 +129,9 @@ El pedido de la tienda. Estados: `recibido`, `aceptado`, `listo`, `en_camino`,
 `payment_error` guarda el motivo del rechazo para el comprador (042).
 `contact_email` (051) es el correo opcional del comprador, también en pedidos
 anónimos: es a donde van a ir el ticket y los avisos cuando se manden.
+`idempotency_key`/`idempotency_hash` (054) son la clave de repetición de la tienda.
+`clubpay_account_id` (054) es la cuenta que lo hizo: la ficha se puede vincular después a
+otra persona. NULL en los anteriores al vínculo vigente.
 
 ### `mp_cobros`
 Cada cobro con Mercado Pago pedido a ClubPay, del mostrador o de la tienda.

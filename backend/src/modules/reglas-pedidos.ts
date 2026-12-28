@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { PoolClient } from "pg";
 import { pool, audit } from "../db.js";
 import { HttpError } from "../middleware/error.js";
+import { config } from "../config.js";
 import { consultarCuenta } from "../integrations/clubpay.js";
 import { enTransaccion } from "./clubpay-sync.js";
 
@@ -40,22 +41,26 @@ export interface Reglas {
 }
 
 /**
- * Los valores de ejemplo, aprobados por German el 13/10/2026.
+ * Los valores de ejemplo, de German (13/10/2026, y los renglones del 27/12).
  *
  * No salen de estadística —había 22 tickets de mostrador, todos de Jure— sino
  * de criterio: $40.000 es casi el doble del ticket alto de Jure, para que entre
- * la compra grande que se hace online; 15 renglones frena el pedido absurdo
- * sin molestar a nadie real. Los niveles 2 y 3 todavía no existen en ClubPay:
- * quedan cargados para cuando lleguen.
+ * la compra grande que se hace online. El nivel 2 es el celular validado; el 3,
+ * DNI con foto y cara, todavía no existe en ClubPay.
+ *
+ * El nivel 0 —tiene cuenta y no validó nada— se habilita junto con exigir
+ * cuenta, nunca antes: ver config.tiendaExigeCuenta.
  *
  * Viven acá y no copiados en cada comercio: un comercio que no tocó nada toma
  * el ejemplo vigente, y corregir el ejemplo le llega sin migrar datos.
  */
 export const EJEMPLO: Omit<Reglas, "enabled"> = {
   levels: [
-    { level: 0, pickupCash: false, deliveryCash: false, maxTotal: null, maxItems: null },
-    { level: 1, pickupCash: true, deliveryCash: true, maxTotal: 40000, maxItems: 15 },
-    { level: 2, pickupCash: true, deliveryCash: true, maxTotal: 80000, maxItems: 30 },
+    config.tiendaExigeCuenta
+      ? { level: 0, pickupCash: true, deliveryCash: true, maxTotal: 20000, maxItems: 10 }
+      : { level: 0, pickupCash: false, deliveryCash: false, maxTotal: null, maxItems: null },
+    { level: 1, pickupCash: true, deliveryCash: true, maxTotal: 40000, maxItems: 20 },
+    { level: 2, pickupCash: true, deliveryCash: true, maxTotal: 80000, maxItems: 100 },
     { level: 3, pickupCash: true, deliveryCash: true, maxTotal: 160000, maxItems: null },
   ],
   reviewThreshold: 20000,
@@ -221,23 +226,40 @@ export async function evaluarPedido(db: Ejecutor, p: {
   // como pidió ClubPay: el que tiene nivel 2 puede todo lo del 1.
   const regla = [...reglas.levels].reverse().find((n) => n.level <= nivel)!;
 
+  // Quien el comerciante conoce del mostrador no es una cuenta nueva.
+  const conocido = cuenta?.origen === "mostrador";
+  const retiros = cuenta && !conocido ? await retirosDe(db, p.commerceId, cuenta.id) : 0;
+  const faltaHistorial = p.slotKind === "reparto" && !conocido
+    && retiros < reglas.deliveryCashRequiresPickups;
+
+  /*
+   * Con qué nivel entraría ESTE pedido, para que la tienda ofrezca validarse en
+   * vez de sacar productos. Si además le falta historial de retiros no se
+   * ofrece nada: validaría el celular para chocarse con el rechazo siguiente.
+   */
+  const alcanza = faltaHistorial ? undefined : reglas.levels.find((n) =>
+    n.level > nivel && n[campo]
+    && (n.maxItems === null || p.renglones <= n.maxItems)
+    && (n.maxTotal === null || p.total <= n.maxTotal));
+  const siguiente = alcanza ? {
+    requiredLevel: alcanza.level,
+    ...(alcanza.maxTotal !== null ? { requiredLevelMaxTotalCents: centavos(alcanza.maxTotal) } : {}),
+    ...(alcanza.maxItems !== null ? { requiredLevelMaxItems: alcanza.maxItems } : {}),
+  } : {};
+
   if (regla.maxItems !== null && p.renglones > regla.maxItems) {
     throw new HttpError(409,
       `Para ${queCosa}, este comercio toma pedidos de hasta ${regla.maxItems} productos distintos. Sacá algunos${oMP}.`,
-      "excede_tope_productos", { maxItems: regla.maxItems });
+      "excede_tope_productos", { maxItems: regla.maxItems, currentLevel: nivel, ...siguiente });
   }
   if (regla.maxTotal !== null && p.total > regla.maxTotal) {
     const tope = regla.maxTotal.toLocaleString("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 });
     throw new HttpError(409,
       `Para ${queCosa}, este comercio toma pedidos de hasta ${tope}. Sacá algo${oMP}.`,
-      "excede_tope_monto", { maxTotalCents: centavos(regla.maxTotal) });
+      "excede_tope_monto", { maxTotalCents: centavos(regla.maxTotal), currentLevel: nivel, ...siguiente });
   }
 
-  // Quien el comerciante conoce del mostrador no es una cuenta nueva.
-  const conocido = cuenta?.origen === "mostrador";
-  const retiros = cuenta && !conocido ? await retirosDe(db, p.commerceId, cuenta.id) : 0;
-
-  if (p.slotKind === "reparto" && !conocido && retiros < reglas.deliveryCashRequiresPickups) {
+  if (faltaHistorial) {
     throw new HttpError(409,
       `Para pagar al recibir, este comercio pide haber retirado antes algún pedido en el local. Elegí retirarlo${oMP}.`,
       "reparto_requiere_historial", { requiredPickups: reglas.deliveryCashRequiresPickups });
@@ -257,7 +279,9 @@ export const reglasRouter = Router();
 /** GET /api/reglas-pedidos */
 reglasRouter.get("/", async (req, res, next) => {
   try {
-    res.json({ ...(await reglasDe(req.auth.commerceId)), ejemplo: EJEMPLO });
+    res.json({
+      ...(await reglasDe(req.auth.commerceId)), ejemplo: EJEMPLO, exigeCuenta: config.tiendaExigeCuenta,
+    });
   } catch (err) {
     next(err);
   }
@@ -315,7 +339,9 @@ reglasRouter.put("/", async (req, res, next) => {
       );
     });
     await audit(commerceId, "settings.reglas_pedidos", "commerces", commerceId, body);
-    res.json({ ...(await reglasDe(commerceId)), ejemplo: EJEMPLO });
+    res.json({
+      ...(await reglasDe(commerceId)), ejemplo: EJEMPLO, exigeCuenta: config.tiendaExigeCuenta,
+    });
   } catch (err) {
     next(err);
   }

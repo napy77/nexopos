@@ -116,6 +116,16 @@ mostrador cuenta como nivel 3 y no tiene revisión ni requisito de retiros.
 mirarlo antes de aceptar.
 Estado de pago: `no_aplica`, `pendiente`, `pagado`, `rechazado`.
 
+**Mercado Pago sin pagar (28/12).** El comercio no lo ve —ni pantalla, ni app, ni ERP—
+hasta que `payment_status` es `pagado`; el comprador sí. A las 2 h del último intento se
+cierra (`cancelled_by = 'vencimiento'`), y si se paga después **vuelve a `recibido`**.
+
+**`idempotencyKey` en `POST /v1/orders` (28/12).** Opcional. Repetida con el mismo
+cuerpo: 200 con el pedido que ya entró. Con otro cuerpo: 409 `clave_repetida`.
+
+**`GET /v1/cuentas/:accountId/pedidos?storeId=` (28/12).** Sólo los que hizo esa cuenta
+de ClubPay (`orders.clubpay_account_id`), no todos los de la ficha.
+
 Eventos del webhook hacia NexoTienda: `order.aceptado`, `order.listo`,
 `order.en_camino`, `order.entregado`, `order.cancelado`. **Viaja el pedido
 entero**, no sólo lo que cambió: así un aviso que llega tarde trae el estado con
@@ -273,10 +283,11 @@ estable: **el texto se puede reescribir, el `code` no**. Hoy en `/v1/orders`:
 | `falta_cuenta` | 400: `cuenta_corriente` sin `accountId` |
 | `libreta_no_activa` | `cuenta_corriente` con una cuenta que no tiene libreta |
 | `cuenta_bloqueada` | el comercio bloqueó esa cuenta en su tienda (cualquier forma de pago) |
-| `requiere_cuenta` | pago en mano sin `accountId`; trae `requiredLevel` |
+| `requiere_cuenta` | pago en mano sin `accountId`; trae `requiredLevel`. Con `TIENDA_EXIGE_CUENTA=on`, cualquier pago |
 | `nivel_insuficiente` | la cuenta no llega al nivel; trae `requiredLevel` y `currentLevel` (sin datos si ningún nivel lo permite) |
-| `excede_tope_productos` | más renglones que el tope del nivel; trae `maxItems` |
-| `excede_tope_monto` | total sobre el tope del nivel; trae `maxTotalCents` |
+| `excede_tope_productos` | más renglones que el tope del nivel; trae `maxItems`, `currentLevel` y, si otro nivel lo acepta, `requiredLevel`, `requiredLevelMaxTotalCents`, `requiredLevelMaxItems` |
+| `excede_tope_monto` | total sobre el tope del nivel; trae `maxTotalCents` y lo mismo que el anterior |
+| `clave_repetida` | `idempotencyKey` ya usada con otros datos; trae `orderCode` |
 | `reparto_requiere_historial` | pago al recibir sin retiros previos entregados; trae `requiredPickups` |
 
 En `/api/erp/v1/pedidos` (y en `/api/pedidos`, la pantalla):
@@ -286,6 +297,7 @@ En `/api/erp/v1/pedidos` (y en `/api/pedidos`, la pantalla):
 | `paso_invalido` | 409: el paso no corresponde al estado; trae `status` |
 | `es_retiro` | 409: `en-camino` de un pedido para retirar; trae `status` |
 | `pedido_inexistente` | 404: ese `code` no es de este comercio (sólo ERP) |
+| `falta_pago` | 409: mover un pedido de Mercado Pago sin pagar (sólo la pantalla; al ERP le da 404) |
 | `falta_listo_para` | 400: `aceptar` sin `listo_para` (sólo ERP) |
 
 ## 11. Cómo se rompe un contrato sin romperlo

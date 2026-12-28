@@ -26,6 +26,19 @@ import { aplicarCobro } from "./mercadopago.js";
  */
 export const pedidosPosRouter = Router();
 
+/**
+ * Un pedido de Mercado Pago sin pagar no le llega al comerciante (decisión de
+ * German, 27/12): para él todavía no se terminó de enviar. Lo usan la pantalla,
+ * la app y la API para ERP; el comprador sí lo ve, por /v1.
+ *
+ * Los que ya había aceptado se siguen viendo: descontaron stock y los tiene que
+ * poder cerrar. Y uno que canceló el comercio también, porque ya lo conocía.
+ */
+export const LE_LLEGO_AL_COMERCIO = `NOT (
+  o.payment_method = 'online' AND o.payment_status IN ('pendiente', 'rechazado')
+  AND (o.status = 'recibido'
+       OR (o.status = 'cancelado' AND o.cancelled_by = 'vencimiento')))`;
+
 const PASOS: Record<string, string[]> = {
   recibido: ["aceptado", "cancelado"],
   aceptado: ["listo", "cancelado"],
@@ -44,11 +57,12 @@ pedidosPosRouter.get("/", async (req, res, next) => {
               o.contact_name, o.contact_phone, o.created_at, o.cancel_reason,
               o.review_reason, o.verification_level, c.origen AS customer_origen,
               c.name AS customer_name,
+              (SELECT m.paid_at FROM mp_cobros m WHERE m.order_id = o.id AND m.payment_id = o.payment_id) AS paid_at,
               (SELECT json_agg(json_build_object('name', l.name, 'quantity', l.quantity,
                                                  'unitPrice', l.unit_price) ORDER BY l.id)
                  FROM order_lines l WHERE l.order_id = o.id) AS lines
          FROM orders o LEFT JOIN customers c ON c.id = o.customer_id
-        WHERE o.commerce_id = $1
+        WHERE o.commerce_id = $1 AND ${LE_LLEGO_AL_COMERCIO}
         ORDER BY (o.status IN ('recibido','aceptado','listo','en_camino')) DESC, o.created_at DESC
         LIMIT 60`,
       [req.auth.commerceId]
@@ -101,6 +115,12 @@ async function bloquear(
   );
   const pedido = rows[0];
   if (!pedido) throw new HttpError(404, "No existe ese pedido");
+  // La pantalla no lo muestra, pero pudo quedar abierta desde antes.
+  if (pedido.status === "recibido" && pedido.payment_method === "online"
+      && ["pendiente", "rechazado"].includes(pedido.payment_status)) {
+    throw new HttpError(409, "Este pedido todavía no está pagado. Te aparece solo cuando se acredite el pago.",
+      "falta_pago", { status: pedido.status });
+  }
   if (quien.idempotente && pedido.status === paso) return { pedido, yaEstaba: true };
   if (!PASOS[pedido.status].includes(paso)) {
     // El estado va aparte del texto: el ERP decide con él, no leyendo la frase.

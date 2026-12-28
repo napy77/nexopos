@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { pool, audit } from "../db.js";
 import { HttpError } from "../middleware/error.js";
 import { requiereClave } from "../middleware/api-key.js";
@@ -10,6 +10,7 @@ import { disponibilidadMP, aplicarCobro } from "./mercadopago.js";
 import { crearCobroMP, cancelarCobroMP } from "../integrations/clubpay-cobros.js";
 import { reglasDe, identidadDe, evaluarPedido, type Cuenta } from "./reglas-pedidos.js";
 import { completarContacto, correoUsable } from "./v1-cuentas.js";
+import { config } from "../config.js";
 
 /**
  * Los pedidos de la tienda online.
@@ -62,6 +63,11 @@ const nuevoPedidoSchema = z.object({
    * pagar. Opcional: un pedido sin esto se toma igual.
    */
   expectedTotalCents: z.coerce.number().int().nonnegative().optional(),
+  /**
+   * Una por intento de compra, y la misma al reintentar: si el primero había
+   * entrado, se contesta ese pedido en vez de crear otro.
+   */
+  idempotencyKey: z.string().trim().min(8).max(100).optional(),
   /** Compra anónima: es la mayoría de las ventas */
   contact: z.object({
     name: z.string().trim().min(1).max(120),
@@ -131,6 +137,42 @@ export async function armarOrder(orderId: number, db: { query: typeof pool.query
   };
 }
 
+type NuevoPedido = z.infer<typeof nuevoPedidoSchema>;
+
+/** Lo que hace que dos pedidos sean el mismo. El total que vio no cuenta: no cambia qué se pide. */
+const huella = ({ idempotencyKey: _, expectedTotalCents: __, ...pedido }: NuevoPedido): string =>
+  createHash("sha256").update(JSON.stringify(pedido)).digest("hex");
+
+/** El pedido que ya entró con esa clave, o null. */
+async function yaEntro(commerceId: number, body: NuevoPedido): Promise<number | null> {
+  if (!body.idempotencyKey) return null;
+  const { rows: [o] } = await pool.query(
+    "SELECT id, code, idempotency_hash FROM orders WHERE commerce_id = $1 AND idempotency_key = $2",
+    [commerceId, body.idempotencyKey]
+  );
+  if (!o) return null;
+  // Contestar con el viejo sería confirmarle un pedido que no es el que mandó.
+  if (o.idempotency_hash !== huella(body)) {
+    throw new HttpError(409, "Ese pedido ya había entrado con otros datos. Miralo antes de hacer otro.",
+      "clave_repetida", { orderCode: o.code });
+  }
+  return Number(o.id);
+}
+
+/**
+ * El pedido, con el aviso si el total no es el que vio el comprador.
+ *
+ * El pedido se toma igual: el precio nuestro es el que vale y frenarlo dejaría
+ * al comprador sin nada. Lo que se agrega es el aviso, para que la tienda pueda
+ * contarlo en vez de corregirlo en silencio —y cuente distinto si bajó o si
+ * subió, que es lo que hicieron ellos—.
+ */
+async function respuestaDe(orderId: number, vio: number | undefined) {
+  const order = await armarOrder(orderId);
+  return vio !== undefined && vio !== order.totalCents
+    ? { ...order, priceChanged: true, expectedTotalCents: vio } : order;
+}
+
 /**
  * POST /v1/orders
  *
@@ -139,10 +181,30 @@ export async function armarOrder(orderId: number, db: { query: typeof pool.query
  * comprador lo armó. Los suyos son para mostrar.
  */
 pedidosRouter.post("/orders", pedidos, async (req, res, next) => {
-  const client = await pool.connect();
+  // Antes de tomar una conexión: ésta y `yaEntro` usan el pool.
+  let body: NuevoPedido;
   try {
-    const body = nuevoPedidoSchema.parse(req.body);
+    body = nuevoPedidoSchema.parse(req.body);
+    // Y antes de validar nada: el pedido ya está hecho, aunque después el
+    // comercio haya cerrado la tienda o el producto se haya agotado.
+    const previo = await yaEntro(Number(body.storeId), body);
+    if (previo) {
+      res.json(await respuestaDe(previo, body.expectedTotalCents));
+      return;
+    }
+  } catch (err) {
+    next(err);
+    return;
+  }
+  const client = await pool.connect();
+  let soltado = false;
+  try {
     const commerceId = Number(body.storeId);
+
+    if (config.tiendaExigeCuenta && !body.accountId) {
+      throw new HttpError(409, "Para hacer el pedido, entrá con tu cuenta de ClubPay.",
+        "requiere_cuenta", { requiredLevel: 0 });
+    }
 
     /*
      * Cuenta y contacto pueden venir juntos (CR-0003): una persona identificada
@@ -230,7 +292,7 @@ pedidosRouter.post("/orders", pedidos, async (req, res, next) => {
       }
       customerId = Number(cuenta.id);
       cuentaPedido = {
-        id: customerId, origen: cuenta.origen, clubpayAccountId: cuenta.clubpay_account_id,
+        id: customerId, origen: cuenta.origen, clubpayAccountId: cuenta.clubpay_account_id ?? null,
       };
     }
 
@@ -298,21 +360,23 @@ pedidosRouter.post("/orders", pedidos, async (req, res, next) => {
         })
       : { review: null };
 
-    // El cobro online todavía no está: un pedido que dice "pendiente" sin
-    // forma de cobrarlo sería una promesa vacía.
+    // Pendiente, el comerciante todavía no lo ve: le llega cuando se paga.
     const paymentStatus = body.paymentMethod === "online" ? "pendiente" : "no_aplica";
 
     const { rows: [orden] } = await client.query(
       `INSERT INTO orders (commerce_id, code, customer_id, contact_name, contact_phone,
                            slot_id, slot_label, slot_kind, address, notes,
                            payment_method, payment_status, subtotal, fee, total,
-                           verification_level, review_reason, contact_email)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
+                           verification_level, review_reason, contact_email,
+                           clubpay_account_id, idempotency_key, idempotency_hash)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id`,
       [commerceId, nuevoCodigo(), customerId,
        body.contact?.name ?? null, body.contact?.phone ?? null,
        slot.id, slot.label, slot.kind, body.address ?? null, body.notes ?? null,
        body.paymentMethod, paymentStatus, subtotal, fee, total,
-       identidad.level, review, correoUsable(body.contact?.email)]
+       identidad.level, review, correoUsable(body.contact?.email),
+       cuentaPedido?.clubpayAccountId ?? null,
+       body.idempotencyKey ?? null, body.idempotencyKey ? huella(body) : null]
     );
     for (const l of lineas) {
       await client.query(
@@ -332,32 +396,34 @@ pedidosRouter.post("/orders", pedidos, async (req, res, next) => {
     }
     await client.query("COMMIT");
 
-    const cobrado = Math.round(total * 100);
-    const cambio = body.expectedTotalCents !== undefined && body.expectedTotalCents !== cobrado;
-    if (cambio) {
+    if (body.expectedTotalCents !== undefined && body.expectedTotalCents !== centavos(total)) {
       console.log(
-        `[pedido] ${orden.id}: el comprador vio ${body.expectedTotalCents} y se cobró ${cobrado}`
+        `[pedido] ${orden.id}: el comprador vio ${body.expectedTotalCents} y se cobró ${centavos(total)}`
       );
     }
-
     await audit(commerceId, "pedido.recibido", "orders", orden.id, { total });
-    /*
-     * El pedido se toma igual: el precio nuestro es el que vale y frenarlo
-     * dejaría al comprador sin nada. Lo que se agrega es el aviso, para que la
-     * tienda pueda contarlo en vez de corregirlo en silencio —y cuente distinto
-     * si bajó o si subió, que es lo que hicieron ellos—.
-     */
-    res.status(201).json({
-      ...(await armarOrder(Number(orden.id))),
-      ...(cambio
-        ? { priceChanged: true, expectedTotalCents: body.expectedTotalCents }
-        : {}),
-    });
+    res.status(201).json(await respuestaDe(Number(orden.id), body.expectedTotalCents));
   } catch (err) {
     await client.query("ROLLBACK");
+    // Dos intentos a la vez con la misma clave: el índice deja pasar uno, y el
+    // otro contesta con ése. La conexión se suelta antes de pedir otra.
+    if ((err as { constraint?: string }).constraint === "idx_orders_idempotencia") {
+      client.release();
+      soltado = true;
+      try {
+        const previo = await yaEntro(Number(body.storeId), body);
+        if (previo) {
+          res.json(await respuestaDe(previo, body.expectedTotalCents));
+          return;
+        }
+      } catch (e) {
+        next(e);
+        return;
+      }
+    }
     next(err);
   } finally {
-    client.release();
+    if (!soltado) client.release();
   }
 });
 

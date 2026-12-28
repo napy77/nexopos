@@ -316,6 +316,58 @@ cuentasRouter.get("/cuentas/:accountId", cuentas, async (req, res, next) => {
   }
 });
 
+const listaSchema = z.object({
+  storeId: z.coerce.number().int(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+  /** El `nextCursor` de la página anterior */
+  cursor: z.coerce.number().int().positive().optional(),
+});
+
+/**
+ * GET /v1/cuentas/:accountId/pedidos?storeId=&limit=&cursor=
+ *
+ * «Mis pedidos», del más nuevo al más viejo. Sólo los de ese comercio, y sólo los
+ * que hizo ESTA cuenta de ClubPay: la misma ficha pudo estar vinculada antes a
+ * otra persona. Trae también los que faltan pagar, que el comerciante no ve.
+ */
+cuentasRouter.get("/cuentas/:accountId/pedidos", cuentas, async (req, res, next) => {
+  try {
+    const { storeId, limit, cursor } = listaSchema.parse(req.query);
+    const customerId = idDeRef(String(req.params.accountId));
+    if (!Number.isInteger(customerId)) throw new HttpError(400, "accountId inválido");
+    const { rows: [cliente] } = await pool.query(
+      "SELECT clubpay_account_id FROM customers WHERE id = $1 AND commerce_id = $2", [customerId, storeId]
+    );
+    if (!cliente) throw new HttpError(404, "Esa cuenta no existe en esta tienda");
+
+    // Uno de más, para saber si hay otra página sin contar todo.
+    const { rows } = await pool.query(
+      `SELECT id, code, created_at, status, payment_method, payment_status, total, slot_kind, slot_label
+         FROM orders
+        WHERE commerce_id = $1 AND customer_id = $2 AND clubpay_account_id = $3
+          AND ($4::bigint IS NULL OR id < $4::bigint)
+        ORDER BY id DESC LIMIT $5`,
+      [storeId, customerId, cliente.clubpay_account_id, cursor ?? null, limit + 1]
+    );
+    const pagina = rows.slice(0, limit);
+    res.json({
+      items: pagina.map((o) => ({
+        code: o.code,
+        createdAt: new Date(o.created_at).toISOString(),
+        status: o.status,
+        paymentMethod: o.payment_method,
+        paymentStatus: o.payment_status,
+        totalCents: centavos(Number(o.total)),
+        slotKind: o.slot_kind,
+        slotLabel: o.slot_label,
+      })),
+      nextCursor: rows.length > limit ? String(pagina[pagina.length - 1].id) : null,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ── Emparejar dos pantallas ─────────────────────────────────────────────────
 
 /**

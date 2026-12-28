@@ -22,7 +22,7 @@ import { reglasRouter } from "./modules/reglas-pedidos.js";
 import { importacionRouter, cerrarInterrumpidas } from "./modules/importacion.js";
 import { cajaRouter } from "./modules/caja.js";
 import { clubpayRouter, clubpayWebhookRouter } from "./modules/clubpay.js";
-import { mercadopagoRouter, mercadopagoSimuladorRouter } from "./modules/mercadopago.js";
+import { mercadopagoRouter, mercadopagoSimuladorRouter, iniciarCierreDeImpagos } from "./modules/mercadopago.js";
 import { configurarSimulador } from "./integrations/clubpay-cobros.js";
 import { disponibilidadRouter } from "./modules/disponibilidad.js";
 import { plataformaRouter } from "./modules/plataforma.js";
@@ -136,6 +136,7 @@ async function main() {
   iniciarWebhooks();
   iniciarStockB2B();
   iniciarFichas();
+  iniciarCierreDeImpagos();
 
   app.listen(config.port, () => {
     console.log(`NexoPOS backend escuchando en http://localhost:${config.port}`);

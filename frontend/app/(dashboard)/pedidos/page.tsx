@@ -27,6 +27,8 @@ interface Pedido {
   review_reason: "cuenta_nueva_monto_alto" | "identidad_no_disponible" | null;
   verification_level: number | null;
   customer_origen: "mostrador" | "tienda" | null;
+  /** Cuándo pagó con Mercado Pago: recién ahí le llega al comercio */
+  paid_at: string | null;
 }
 
 /**
@@ -52,6 +54,12 @@ const PAGO: Record<string, string> = {
   online: "Pagado online",
   cuenta_corriente: "A la libreta",
 };
+
+/** «Pagado online» sólo si se pagó: queda alguno viejo que se aceptó sin pagar. */
+const pagoDe = (p: Pedido): string =>
+  p.payment_method === "online" && p.payment_status !== "pagado"
+    ? (p.payment_status === "reembolsado" ? "Mercado Pago, devuelto" : "Mercado Pago, SIN PAGAR")
+    : PAGO[p.payment_method] ?? p.payment_method;
 
 /** Sugerencias de un toque. Escribir a mano también se puede. */
 const TIEMPOS = ["15 minutos", "30 minutos", "1 hora", "Hoy a la tarde", "Mañana"];
@@ -161,12 +169,12 @@ function Tarjeta({ p, trabajando, onAccion }: {
       <div style={{ display: "flex", gap: 10, alignItems: "baseline", flexWrap: "wrap" }}>
         <strong style={{ fontSize: 16 }}>{p.contact_name ?? p.customer_name ?? "Sin nombre"}</strong>
         <span className={`badge ${ESTADO[p.status]?.clase}`}>{ESTADO[p.status]?.texto}</span>
-        <span className="muted" style={{ fontSize: 12 }}>{p.code} · {hace(p.created_at)}</span>
+        <span className="muted" style={{ fontSize: 12 }}>{p.code} · {hace(p.paid_at ?? p.created_at)}</span>
         <span style={{ marginLeft: "auto", fontSize: 18, fontWeight: 700 }}>{money(p.total)}</span>
       </div>
 
       <p className="muted" style={{ fontSize: 12, margin: "4px 0" }}>
-        {p.slot_label}{p.address ? ` · ${p.address}` : ""} · {PAGO[p.payment_method] ?? p.payment_method}
+        {p.slot_label}{p.address ? ` · ${p.address}` : ""} · {pagoDe(p)}
         {p.contact_phone ? ` · ${p.contact_phone}` : ""}
       </p>
       {p.customer_origen === "tienda" && (

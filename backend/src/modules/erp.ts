@@ -5,7 +5,7 @@ import { pool, audit } from "../db.js";
 import { moverStock, dejarStockEn } from "../lib/capas.js";
 import { HttpError } from "../middleware/error.js";
 import { requiereClaveErp } from "../middleware/erp-key.js";
-import { aceptarPedido, avanzarPedido, cancelarPedido, cancelarSchema, type Quien } from "./pedidos.js";
+import { aceptarPedido, avanzarPedido, cancelarPedido, cancelarSchema, LE_LLEGO_AL_COMERCIO, type Quien } from "./pedidos.js";
 import { iniciarImportacion, estadoImportacion, type FilaCruda } from "./importacion.js";
 
 /**
@@ -401,7 +401,7 @@ erpRouter.get("/pedidos", async (req, res, next) => {
     }
     const { rows } = await pool.query(
       `${SELECT_PEDIDO}
-        WHERE o.commerce_id = $1
+        WHERE o.commerce_id = $1 AND ${LE_LLEGO_AL_COMERCIO}
           AND CASE WHEN $2::timestamptz IS NULL
                    THEN o.status IN ('recibido','aceptado','listo','en_camino')
                    ELSE o.updated_at > $2::timestamptz END
@@ -430,7 +430,7 @@ erpRouter.get("/pedidos", async (req, res, next) => {
 
 async function pedidoPorCode(commerceId: number, code: string) {
   const { rows } = await pool.query(
-    `${SELECT_PEDIDO} WHERE o.commerce_id = $1 AND o.code = $2`,
+    `${SELECT_PEDIDO} WHERE o.commerce_id = $1 AND o.code = $2 AND ${LE_LLEGO_AL_COMERCIO}`,
     [commerceId, String(code).trim().toUpperCase()]
   );
   if (!rows[0]) throw new HttpError(404, "No existe ese pedido en este comercio", "pedido_inexistente");
@@ -462,7 +462,7 @@ function moverDesdeErp(mover: (commerceId: number, id: number, body: unknown, qu
     try {
       const commerceId = req.erp!.commerceId;
       const { rows: [o] } = await pool.query(
-        "SELECT id FROM orders WHERE commerce_id = $1 AND code = $2",
+        `SELECT o.id FROM orders o WHERE o.commerce_id = $1 AND o.code = $2 AND ${LE_LLEGO_AL_COMERCIO}`,
         [commerceId, String(req.params.code).trim().toUpperCase()]
       );
       if (!o) throw new HttpError(404, "No existe ese pedido en este comercio", "pedido_inexistente");

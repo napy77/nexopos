@@ -968,12 +968,14 @@ interface ReglaNivel {
 interface Reglas {
   enabled: boolean; levels: ReglaNivel[];
   reviewThreshold: number; deliveryCashRequiresPickups: number;
+  /** La tienda ya pide cuenta en todo pedido: el nivel 0 es alguien que entró */
+  exigeCuenta?: boolean;
 }
 
 const NIVEL_TEXTO = [
   "Sin cuenta de ClubPay",
   "Con correo verificado",
-  "Con celular verificado (próximamente)",
+  "Con correo y celular verificados (próximamente)",
   "Con DNI verificado (próximamente)",
 ];
 
@@ -1042,7 +1044,7 @@ function ReglasPedidos({ onError }: { onError: (m: string) => void }) {
               // restaurar el ejemplo: son inputs sin controlar.
               <div key={`${n.level}-${n.maxTotal}-${n.maxItems}`}
                 style={{ borderTop: "1px solid var(--border)", padding: "8px 0" }}>
-                <strong style={{ fontSize: 13 }}>{NIVEL_TEXTO[n.level]}</strong>
+                <strong style={{ fontSize: 13 }}>{n.level === 0 && reglas.exigeCuenta ? "Con cuenta, sin validar nada" : NIVEL_TEXTO[n.level]}</strong>
                 <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", fontSize: 12, marginTop: 4 }}>
                   <label style={{ display: "flex", gap: 4, alignItems: "center" }}>
                     <input type="checkbox" checked={n.pickupCash} disabled={guardando}

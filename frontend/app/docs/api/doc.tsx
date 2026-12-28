@@ -462,6 +462,9 @@ export function Doc() {
                 un pedido puede volver a venir: actualizalo por <code>code</code>, no lo
                 agregues de nuevo. Sin ese margen, un cambio que todavía se estaba guardando
                 cuando preguntaste se perdía.</li>
+              <li>Un pedido con Mercado Pago aparece <strong>recién cuando se paga</strong>.
+                Antes no viene en la lista y pedirlo por <code>code</code> da{" "}
+                <code>404</code>.</li>
               <li><code>producto_id</code> es el <code>id</code> de{" "}
                 <code>GET /productos</code>.</li>
               <li><code>status</code>: <code>recibido</code> → <code>aceptado</code> →{" "}

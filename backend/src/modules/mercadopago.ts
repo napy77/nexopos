@@ -143,20 +143,28 @@ export async function aplicarCobro(commerceId: number, cobro: CobroMP): Promise<
     if (antes.channel === "tienda" && antes.order_id) {
       const orderId = Number(antes.order_id);
       const { rows: [o] } = await client.query(
-        "SELECT status, payment_status, payment_id FROM orders WHERE id = $1 FOR UPDATE", [orderId]
+        "SELECT status, payment_status, payment_id, cancelled_by FROM orders WHERE id = $1 FOR UPDATE", [orderId]
       );
       if (sePago) {
         // Un pedido se paga una vez. Si ya se canceló, o ya lo pagó otro
         // intento (el comprador abrió dos links), éste se devuelve.
         const otroPago = o.payment_status === "pagado" && o.payment_id && o.payment_id !== cobro.payment_id;
-        if (o.status === "cancelado" || otroPago) {
+        // El que cerramos nosotros por falta de pago se reabre: el comerciante
+        // nunca lo vio ni lo rechazó, y le entra como uno nuevo, ya pagado. Si
+        // no lo puede armar, lo cancela y la plata vuelve sola.
+        const vencido = o.status === "cancelado" && o.cancelled_by === "vencimiento";
+        if ((o.status === "cancelado" && !vencido) || otroPago) {
           devolver = { ref: `${antes.external_reference}-devolucion` };
         } else {
           await client.query(
             `UPDATE orders SET payment_status = 'pagado', payment_id = $2, payment_error = NULL,
+                    status = CASE WHEN $3::boolean THEN 'recibido' ELSE status END,
+                    cancel_reason = CASE WHEN $3::boolean THEN NULL ELSE cancel_reason END,
+                    cancelled_by = CASE WHEN $3::boolean THEN NULL ELSE cancelled_by END,
                     updated_at = now() WHERE id = $1`,
-            [orderId, cobro.payment_id]
+            [orderId, cobro.payment_id, vencido]
           );
+          if (vencido) console.warn(`[mercadopago] el pedido ${orderId} se pagó después de vencer: se reabre`);
           await encolarEvento(client, commerceId, orderId, "order.pagado", await armarOrder(orderId, client));
           darDeBajaOtros = orderId;
         }
@@ -192,9 +200,10 @@ export async function aplicarCobro(commerceId: number, cobro: CobroMP): Promise<
 /**
  * El pedido ya se pagó: los otros links que sigan vivos se dan de baja. Si
  * alguno se paga igual, aplicarCobro ve el pedido pagado por otro y lo
- * devuelve.
+ * devuelve. Devuelve cuántos no se pudieron dar de baja.
  */
-async function darDeBajaLinks(commerceId: number, orderId: number, salvo: string): Promise<void> {
+async function darDeBajaLinks(commerceId: number, orderId: number, salvo: string): Promise<number> {
+  let vivos = 0;
   const { rows } = await pool.query(
     `SELECT payment_id FROM mp_cobros
       WHERE order_id = $1 AND payment_id <> $2 AND status IN ('pending','rejected')`,
@@ -205,9 +214,11 @@ async function darDeBajaLinks(commerceId: number, orderId: number, salvo: string
       const c = await cancelarCobroMP(await claveDe(commerceId), r.payment_id);
       await aplicarCobro(commerceId, c);
     } catch (err) {
+      vivos++;
       console.error(`[mercadopago] no se pudo dar de baja ${r.payment_id}:`, err instanceof Error ? err.message : err);
     }
   }
+  return vivos;
 }
 
 /**
@@ -239,6 +250,77 @@ async function devolverYAplicar(commerceId: number, paymentId: string, ref: stri
     // veces.
     console.error(`[mercadopago] no se pudo devolver ${paymentId}:`, err instanceof Error ? err.message : err);
   }
+}
+
+// ── Los que nunca se pagan ───────────────────────────────────────────────────
+
+/** Desde el último intento de pago, o desde que se hizo si no hubo ninguno. */
+const HORAS_PARA_PAGAR = 2;
+/**
+ * Si ClubPay no nos deja dar de baja el link, se espera: cerrar un pedido que
+ * todavía se puede pagar es buscarse el reclamo. Pero no para siempre —el
+ * comercio pudo sacar la clave—, y a esta altura el link ya venció solo.
+ */
+const HORAS_COMO_MUCHO = 48;
+
+/**
+ * Cierra los pedidos de Mercado Pago que nadie pagó. El comerciante nunca los
+ * vio; el que los hizo sí, y necesita dejar de leer «falta pagarlo».
+ */
+export async function cerrarImpagos(): Promise<number> {
+  const VENCIDO = `o.payment_method = 'online' AND o.status = 'recibido'
+     AND o.payment_status IN ('pendiente', 'rechazado')
+     AND GREATEST(o.created_at, (SELECT max(m.created_at) FROM mp_cobros m WHERE m.order_id = o.id))
+         < now() - interval '${HORAS_PARA_PAGAR} hours'`;
+  const { rows } = await pool.query(
+    `SELECT o.id, o.commerce_id, o.created_at < now() - interval '${HORAS_COMO_MUCHO} hours' AS viejo
+       FROM orders o WHERE ${VENCIDO} ORDER BY o.id LIMIT 50`
+  );
+  let cerrados = 0;
+  for (const p of rows) {
+    const id = Number(p.id);
+    const commerceId = Number(p.commerce_id);
+    try {
+      // Afuera de la transacción: es una llamada por red. Si justo se pagó,
+      // esto mismo lo marca pagado y el UPDATE de abajo ya no lo encuentra.
+      const vivos = await darDeBajaLinks(commerceId, id, "");
+      if (vivos > 0 && !p.viejo) continue;
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const { rowCount } = await client.query(
+          `UPDATE orders o SET status = 'cancelado', cancelled_by = 'vencimiento',
+                  cancel_reason = 'No se completó el pago, así que el pedido no se envió. Si todavía lo querés, volvé a hacerlo.',
+                  updated_at = now()
+            WHERE o.id = $1 AND ${VENCIDO}`, [id]
+        );
+        if (rowCount) {
+          await encolarEvento(client, commerceId, id, "order.cancelado", await armarOrder(id, client));
+          cerrados++;
+        }
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+    } catch (err) {
+      console.error(`[mercadopago] no se pudo cerrar el pedido impago ${id}:`, err instanceof Error ? err.message : err);
+    }
+  }
+  if (cerrados) console.log(`[mercadopago] ${cerrados} pedidos sin pagar cerrados`);
+  return cerrados;
+}
+
+export function iniciarCierreDeImpagos(): void {
+  let corriendo = false;
+  setInterval(() => {
+    if (corriendo) return;
+    corriendo = true;
+    cerrarImpagos().catch((err) => console.error("[mercadopago]", err)).finally(() => { corriendo = false; });
+  }, 5 * 60_000).unref();
 }
 
 /** Le pregunta a ClubPay cómo está y lo aplica. Es lo que hay que hacer ante cualquier duda. */

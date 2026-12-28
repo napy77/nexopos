@@ -58,6 +58,17 @@ export const config = {
    * juntos cuando se configure. Es preferible a descartarlos, porque el que se
    * queda sin saber es el comprador.
    */
+  /**
+   * El último paso del login único (docs/RESPUESTA-LOGIN-UNICO-A-NEXOTIENDA.md):
+   * rechazar todo pedido sin cuenta, y con eso habilitar el nivel 0 en los
+   * valores de ejemplo.
+   *
+   * Es UN interruptor para las dos cosas a propósito. Prender el nivel 0 sin
+   * exigir cuenta deja entrar pedidos en mano de cualquiera; exigirla antes de
+   * que la tienda la pida la deja sin vender. Se prende cuando NexoTienda avise.
+   */
+  tiendaExigeCuenta: (process.env.TIENDA_EXIGE_CUENTA || "").toLowerCase() === "on",
+
   nexotiendaWebhook: {
     url: process.env.NEXOTIENDA_WEBHOOK_URL || "",
     secret: process.env.NEXOTIENDA_WEBHOOK_SECRET || "",
